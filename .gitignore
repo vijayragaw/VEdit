@@ -42,3 +42,7 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Rust / Tauri build output and bundled FFmpeg
+/src-tauri/target
+/src-tauri/bin/*.exe

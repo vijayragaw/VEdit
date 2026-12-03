@@ -43,6 +43,13 @@ import { Api, JobView } from '../core/tauri';
     <button class="pri big" (click)="ex.exportFull(false)" [disabled]="busy()">Export full video (MP4)</button>
     <button (click)="ex.exportFull(true)" [disabled]="busy()" title="Renders only the first 20 seconds so you can check fonts, logo and quality quickly">Test export (first 20 s)</button>
   </div>
+  <div class="part">
+    <span class="mute small">Only a part: from</span>
+    <input class="t" [value]="from()" (change)="from.set($any($event.target).value)" placeholder="0:00" aria-label="Export from" />
+    <span class="mute small">to</span>
+    <input class="t" [value]="to()" (change)="to.set($any($event.target).value)" placeholder="end" aria-label="Export to" />
+    <button class="sm" (click)="part()" [disabled]="busy()">Export part</button>
+  </div>
   @if (ex.prep()) { <p class="mute small">{{ ex.prep() }}…</p> }
 
   <div class="sec">Shorts ({{ store.doc().shorts.length }})</div>
@@ -90,6 +97,7 @@ import { Api, JobView } from '../core/tauri';
     .status.bad{color:var(--err)}.status.bad .dot{background:var(--err)}
     .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.col{flex-direction:column;align-items:stretch}
     .big{padding:9px}
+    .part{display:flex;gap:6px;align-items:center;margin-top:8px}.part .t{width:72px}
     .chk{display:flex;gap:6px;align-items:center;padding:2px 0}
     .job{border:1px solid var(--line);background:var(--bg2);border-radius:8px;padding:8px;margin-bottom:6px;display:grid;gap:5px}
     .job.failed{border-color:var(--err)}.job.done{border-color:#2c6b52}
@@ -104,6 +112,8 @@ export class ExportPanel {
   ex = inject(Exporter);
   api = Api;
   picked = signal(new Set<string>());
+  from = signal('');
+  to = signal('');
   logOf = signal('');
   s = computed(() => this.ex.settings());
   busy = computed(() => !!this.ex.prep());
@@ -111,5 +121,9 @@ export class ExportPanel {
   toggle(id: string) { const n = new Set(this.picked()); n.has(id) ? n.delete(id) : n.add(id); this.picked.set(n); }
   all() { this.picked.set(new Set(this.store.doc().shorts.map((x) => x.id))); }
   clear() { Api.queueClearFinished(); }
+  part() {
+    const p = (v: string, def: number) => { const x = v.trim().split(':').map(Number); if (!v.trim() || x.some(isNaN)) return def; return x.length === 2 ? x[0] * 60 + x[1] : x[0]; };
+    this.ex.exportRange(p(this.from(), 0), p(this.to(), this.store.duration()));
+  }
   label(j: JobView) { return { queued: 'Queued', running: 'Rendering', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' }[j.status]; }
 }

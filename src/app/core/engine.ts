@@ -2,13 +2,14 @@
  * Live preview: draws the composed frame on a canvas and keeps the audio of every clip in step.
  * Idle = no animation frames are scheduled (keeps the app light).
  */
-import { Injectable, effect, inject } from '@angular/core';
+import { Injectable, effect, inject, untracked } from '@angular/core';
 import { Api } from './tauri';
 import { Store } from './store';
 import { Clip, MediaItem } from './models';
-import { animState, clamp, drawBranding, drawCard, drawLyric, ease, ensureFonts, getImage, layoutLyric, Layout } from './overlay';
+import { clamp, drawBranding, drawCard, drawLyricAt, ease, ensureFonts, getImage, layoutLyric, Layout } from './overlay';
+import { Lyric, LyricStyle } from './models';
 import { contentEnd, effectiveClips, holdAfter, layerOf } from './timeline-util';
-import { effEnd, timed } from './lyrics';
+import { effEnd, timed, titleAsLyric } from './lyrics';
 
 @Injectable({ providedIn: 'root' })
 export class Engine {
@@ -24,21 +25,25 @@ export class Engine {
   private base = 0;
   private layoutCache = new Map<string, Layout>();
   master = 1;
+  /** Text boxes drawn in the last frame, in canvas pixels (for dragging text on the preview). */
+  hits: { type: 'lyric' | 'title'; id: string; x: number; y: number; w: number; h: number }[] = [];
 
   constructor() {
     effect(() => {
       const d = this.store.doc();
       this.store.peaksVersion();
       this.store.activeShort();
-      this.store.time();
+      const t = this.store.time();
       this.gc();
+      if (!untracked(this.store.playing)) untracked(() => this.seekMedia(t));
       this.requestDraw();
       void d;
     });
     effect(() => {
       const st = this.store.doc().lyricStyle;
       const b = this.store.branding();
-      void ensureFonts(st, [b.font]).then(() => { this.layoutCache.clear(); this.requestDraw(); });
+      const tf = this.store.doc().titles.flatMap((t) => [t.style.font]);
+      void ensureFonts(st, [b.font, ...tf]).then(() => { this.layoutCache.clear(); this.requestDraw(); });
     });
     effect(() => {
       for (const f of this.store.doc().customFonts) {
@@ -49,6 +54,16 @@ export class Engine {
       }
     });
   }
+
+  private titleEffect = effect(() => {
+    const id = this.store.showTitle();
+    if (!id) return;
+    untracked(() => {
+      this.store.showTitle.set(null);
+      const t = this.store.doc().titles.find((x) => x.id === id);
+      if (t && !this.store.playing()) this.seek(Math.min(t.end - 0.05, t.start + (t.style.enter === 'none' ? 0 : t.style.enterDur) + 0.05));
+    });
+  });
 
   attach(c: HTMLCanvasElement) {
     this.canvas = c;
@@ -165,7 +180,7 @@ export class Engine {
     }
   }
   private srcTime(c: Clip, t: number): number {
-    const local = Math.max(0, t - c.start);
+    const local = Math.max(0, t - c.start) * (c.speed || 1);
     if (c.loop && c.region > 0) return c.inPoint + ((local + c.lead) % c.region);
     return c.inPoint + local;
   }
@@ -190,9 +205,11 @@ export class Engine {
       const wantSound = c.audioOn;
       e.muted = !wantSound || !!tr?.muted;
       e.volume = clamp(c.volume * this.fadeFactor(c, t) * this.master);
+      const rate = c.speed || 1;
+      if (Math.abs(e.playbackRate - rate) > 1e-3) e.playbackRate = rate;
       if (active) {
         const want = this.srcTime(c, t);
-        if (Math.abs(e.currentTime - want) > 0.3 && e.readyState >= 1) e.currentTime = want;
+        if (Math.abs(e.currentTime - want) > 0.3 * Math.max(1, c.speed || 1) && e.readyState >= 1) e.currentTime = want;
         if (e.paused) e.play().catch(() => undefined);
       } else {
         if (!e.paused) e.pause();
@@ -208,7 +225,8 @@ export class Engine {
       if (!m || m.kind !== 'video') continue;
       if (t >= c.start && t < c.start + c.length + 0.5) {
         const e = this.elFor(c, m);
-        if (e && e.readyState >= 1) e.currentTime = this.srcTime(c, Math.min(t, c.start + c.length));
+        const want = this.srcTime(c, Math.min(t, c.start + c.length));
+        if (e && e.readyState >= 1 && Math.abs(e.currentTime - want) > 0.02) e.currentTime = want;
       }
     }
   }
@@ -232,7 +250,7 @@ export class Engine {
     return im.complete && im.naturalWidth ? im : null;
   }
 
-  private size(): [number, number] { return this.tall ? [540, 960] : [960, 540]; }
+  size(): [number, number] { return this.tall ? [540, 960] : [960, 540]; }
 
   draw(t: number) {
     const cv = this.canvas, ctx = this.ctx;
@@ -276,14 +294,16 @@ export class Engine {
     if (ef.blur > 0) f.push(`blur(${ef.blur * (W / 1280) * 1.6}px)`);
     if (ef.grayscale) f.push('grayscale(1)');
     if (ef.sepia) f.push('sepia(1)');
+    if (ef.hue) f.push(`hue-rotate(${ef.hue}deg)`);
     ctx.save();
     ctx.filter = f.length ? f.join(' ') : 'none';
-    let alpha = 1, dx = 0, dy = 0, blackA = 0;
+    let alpha = 1, dx = 0, dy = 0, blackA = 0, flash = false;
     const ti = c.transitionIn;
     if (ti && ti.duration > 0.01 && local < ti.duration) {
       const p = ease(local / ti.duration);
       if (ti.kind === 'dissolve') alpha = p;
       else if (ti.kind === 'fade') blackA = 1 - local / ti.duration;
+      else if (ti.kind === 'flash') { blackA = 1 - local / ti.duration; flash = true; }
       else if (ti.kind === 'slide-left') dx = (1 - p) * W;
       else if (ti.kind === 'slide-right') dx = -(1 - p) * W;
       else if (ti.kind === 'slide-up') dy = (1 - p) * H;
@@ -292,26 +312,36 @@ export class Engine {
     const to = c.transitionOut;
     if (to && to.duration > 0.01 && local > c.length - to.duration) {
       const q = clamp((local - (c.length - to.duration)) / to.duration);
-      if (to.kind === 'dissolve') alpha *= 1 - q; else blackA = Math.max(blackA, q);
+      if (to.kind === 'dissolve') alpha *= 1 - q;
+      else { blackA = Math.max(blackA, q); flash = to.kind === 'flash'; }
     }
     ctx.globalAlpha = alpha;
-    const sc = c.fit === 'contain' ? Math.min(W / sw, H / sh) : Math.max(W / sw, H / sh);
-    const dw = sw * sc, dh = sh * sc, x = (W - dw) / 2 + dx, y = (H - dh) / 2 + dy;
+    const z = c.zoom || 1, px = c.panX ?? 0.5, py = c.panY ?? 0.5;
+    const baseFilter = ctx.filter;
+    if (c.fit === 'blur') {
+      // blurred copy fills the frame, the whole picture sits on top
+      const bs = Math.max(W / sw, H / sh);
+      ctx.filter = (baseFilter === 'none' ? '' : baseFilter + ' ') + `blur(${Math.round(W / 40)}px) brightness(0.8)`;
+      ctx.drawImage(src, (W - sw * bs) / 2 - W * 0.05 + dx, (H - sh * bs) / 2 - H * 0.05 + dy, sw * bs * 1.1, sh * bs * 1.1);
+      ctx.filter = baseFilter;
+    }
+    const sc = (c.fit === 'cover' ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh)) * z;
+    const dw = sw * sc, dh = sh * sc, x = (W - dw) * px + dx, y = (H - dh) * py + dy;
     ctx.drawImage(src, x, y, dw, dh);
     ctx.filter = 'none';
+    if (c.darkness > 0.005) { ctx.fillStyle = `rgba(0,0,0,${c.darkness})`; ctx.fillRect(0, 0, W, H); }
     if (ef.vignette) {
       const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.7);
       g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.75)');
       ctx.globalAlpha = alpha; ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
     }
-    if (blackA > 0.003) { ctx.globalAlpha = 1; ctx.fillStyle = `rgba(0,0,0,${blackA})`; ctx.fillRect(Math.max(0, x), Math.max(0, y), Math.min(W, dw), Math.min(H, dh)); }
+    if (blackA > 0.003) { ctx.globalAlpha = 1; ctx.fillStyle = flash ? `rgba(255,255,255,${blackA})` : `rgba(0,0,0,${blackA})`; ctx.fillRect(0, 0, W, H); }
     ctx.restore();
     void hold;
   }
 
-  private layout(ctx: CanvasRenderingContext2D, ly: import('./models').Lyric, W: number, H: number): Layout {
-    const st = this.store.doc().lyricStyle;
-    const key = [ly.id, ly.text, ly.sub, ly.size, ly.y, W, H, st.font, st.subFont, st.size, st.subSize, st.bold, st.italic, st.letterSpacing, st.wordSpacing, st.lineSpacing, st.y, st.showSub, st.outlineWidth].join('|');
+  private layout(ctx: CanvasRenderingContext2D, ly: Lyric, st: LyricStyle, W: number, H: number): Layout {
+    const key = JSON.stringify([ly.id, ly.text, ly.sub, ly.size, ly.y, W, H, st]);
     let L = this.layoutCache.get(key);
     if (!L) { L = layoutLyric(ctx, ly, st, W, H); if (this.layoutCache.size > 400) this.layoutCache.clear(); this.layoutCache.set(key, L); }
     return L;
@@ -321,15 +351,23 @@ export class Engine {
     const d = this.store.doc();
     const st = d.lyricStyle;
     const cur = timed(d.lyrics).filter((l) => l.text.trim() && l.start! <= t && t < effEnd(d.lyrics, l, this.store.duration())).pop();
+    this.hits = [];
     if (cur) {
-      const L = this.layout(ctx, cur, W, H);
-      const a = animState(st, L, t, cur.start!, effEnd(d.lyrics, cur, this.store.duration()));
-      const n = L.nWords;
-      drawLyric(ctx, L, cur, st, W, {
-        alpha: a.alpha, dx: a.dx, dy: a.dy,
-        wordAlpha: a.words == null ? undefined : (i) => clamp(a.words! - i),
-        subAlpha: a.words == null ? 1 : clamp(a.words - n + 0.0001),
-      });
+      const L = this.layout(ctx, cur, st, W, H);
+      drawLyricAt(ctx, L, cur, st, t, cur.start!, effEnd(d.lyrics, cur, this.store.duration()));
+      this.hits.push({ type: 'lyric', id: cur.id, ...L.bbox });
+    }
+    for (const ti of d.titles) {
+      if (t < ti.start || t >= ti.end || !ti.text.trim()) continue;
+      const ly = titleAsLyric(ti);
+      const L = this.layout(ctx, ly, ti.style, W, H);
+      drawLyricAt(ctx, L, ly, ti.style, t, ti.start, ti.end);
+      this.hits.push({ type: 'title', id: ti.id, ...L.bbox });
+    }
+    const sel = this.store.selection();
+    if (sel?.type === 'title') {
+      const h = this.hits.find((x) => x.id === sel.id);
+      if (h) { ctx.save(); ctx.strokeStyle = 'rgba(32,197,208,.9)'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5; ctx.strokeRect(h.x + 0.5, h.y + 0.5, h.w - 1, h.h - 1); ctx.restore(); }
     }
     const end = this.activeShort() ? this.activeShort()!.end : contentEnd(d);
     if (!this.activeShort()) {

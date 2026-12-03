@@ -2,10 +2,11 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { Api, FfStatus, JobView } from './tauri';
 import { Store } from './store';
 import { Clip, Short, uid } from './models';
-import { brandingPng, cardPng, hasBranding, layoutLyric, lyricPng, slideDistance, ensureFonts } from './overlay';
+import { brandingPng, cardPng, hasBranding, lyricFrames, lyricPngAt, ensureFonts } from './overlay';
 import { contentEnd, effectiveClips, layerOf } from './timeline-util';
-import { effEnd, timed, toSrt } from './lyrics';
-import { join } from './pathutil';
+import { effEnd, timed, titleAsLyric, toSrt } from './lyrics';
+import { dirname, join } from './pathutil';
+import { Lyric, LyricStyle } from './models';
 
 export interface ExportSettings {
   res: 720 | 1080 | 2160;
@@ -75,7 +76,8 @@ export class Exporter {
   private async queue(o: { name: string; base: string; tall: boolean; start: number; end: number; short?: Short; still?: boolean; ext?: string }): Promise<void> {
     const d = this.store.doc();
     const s = this.settings();
-    if (!this.ff().ok && Api.isTauri()) throw new Error('FFmpeg was not found. Reinstall V Edit, or place ffmpeg.exe and ffprobe.exe next to V Edit.exe.');
+    if (!Api.isTauri()) throw new Error('Exporting needs the V Edit desktop app (FFmpeg runs locally there).');
+    if (!this.ff().ok) throw new Error('FFmpeg was not found. Reinstall V Edit, or place ffmpeg.exe and ffprobe.exe next to V Edit.exe.');
     const [W0, H0] = this.size(o.tall);
     const W = Math.round(W0), H = Math.round(H0);
     const id = uid();
@@ -91,41 +93,44 @@ export class Exporter {
       rclips.push(this.rclip(c, m.kind, m.path, m.hasAudio, !!tr?.muted, layerOf(d, c.track)));
     }
     if (missing.length) throw new Error('These files are missing: ' + [...new Set(missing)].join(', ') + '. Relink them in the Media panel.');
-    if (!rclips.length && !d.lyrics.some((l) => l.start != null)) throw new Error('Nothing to export yet. Add clips to the timeline first.');
+    if (!rclips.length && !d.lyrics.some((l) => l.start != null) && !d.titles.length) throw new Error('Nothing to export yet. Add clips to the timeline first.');
 
     const overlays: unknown[] = [];
     const st = d.lyricStyle;
-    if (!o.still || true) {
-      await ensureFonts(st, [this.store.branding().font]);
-      const probe = document.createElement('canvas').getContext('2d')!;
-      const lines = timed(d.lyrics).filter((l) => l.text.trim());
-      let n = 0;
-      for (const ly of lines) {
-        const a = ly.start!, b = effEnd(d.lyrics, ly, this.store.duration());
-        if (b <= o.start || a >= o.end) continue;
-        this.prep.set(`Preparing lyrics ${++n}/${lines.length}`);
-        const L = layoutLyric(probe, ly, st, W, H);
-        const words = ly.text.split(/\s+/).filter(Boolean).length;
-        if (st.enter === 'word' && words > 1 && words <= 16) {
-          const step = Math.max(0.1, st.enterDur) / words;
-          for (let k = 1; k <= words; k++) {
-            const png = lyricPng(ly, st, W, H, k);
-            const path = await Api.writeOverlay(id, `ly${n}_${k}`, png.b64);
-            const s0 = a + (k - 1) * step, e0 = k < words ? a + k * step : b;
-            overlays.push({ path, start: s0, end: e0, x: png.x, y: png.y, fadeIn: Math.min(0.12, step), fadeOut: k === words && st.exit === 'fade' ? st.exitDur : 0 });
-          }
-        } else {
-          const png = lyricPng(ly, st, W, H);
-          const path = await Api.writeOverlay(id, `ly${n}`, png.b64);
-          const anim = st.enter === 'word' ? 'fade' : st.enter;
-          const slide = ['up', 'down', 'left', 'right'].includes(anim)
-            ? { dir: anim, distance: slideDistance(anim, L.fs), duration: st.enterDur } : undefined;
-          overlays.push({
-            path, start: a, end: b, x: png.x, y: png.y,
-            fadeIn: anim === 'none' ? 0 : st.enterDur, fadeOut: st.exit === 'fade' ? st.exitDur : 0, slide,
-          });
-        }
+    await ensureFonts(st, [this.store.branding().font, ...d.titles.map((t) => t.style.font)]);
+    // every lyric line and every title becomes one overlay: a still PNG, or a short frame list while it animates
+    const items: { ly: Lyric; st: LyricStyle; a: number; b: number; tag: string }[] = [];
+    for (const ly of timed(d.lyrics).filter((l) => l.text.trim())) {
+      items.push({ ly, st, a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly' });
+    }
+    for (const ti of d.titles.filter((x) => x.text.trim())) items.push({ ly: titleAsLyric(ti), st: ti.style, a: ti.start, b: ti.end, tag: 'ti' });
+    const shown = items.filter((it) => it.b > o.start && it.a < o.end);
+    let n = 0;
+    for (const it of shown) {
+      n++;
+      this.prep.set(`Preparing text ${n}/${shown.length}`);
+      await new Promise((r) => setTimeout(r)); // keep the window responsive
+      if (o.still) {
+        const png = lyricPngAt(it.ly, it.st, W, H, o.start, it.a, it.b);
+        overlays.push({ path: await Api.writeOverlay(id, `${it.tag}${n}`, png.b64), start: o.start, end: o.end, x: png.x, y: png.y, fadeIn: 0, fadeOut: 0 });
+        continue;
       }
+      const seq = lyricFrames(it.ly, it.st, W, H, it.a, it.b, s.fps);
+      if (!seq.frames.length) continue;
+      if (seq.frames.length === 1) {
+        const path = await Api.writeOverlay(id, `${it.tag}${n}`, seq.frames[0].b64);
+        overlays.push({ path, start: it.a, end: it.b, x: seq.x, y: seq.y, fadeIn: 0, fadeOut: 0 });
+        continue;
+      }
+      const paths: string[] = [];
+      for (let k = 0; k < seq.frames.length; k++) paths.push(await Api.writeOverlay(id, `${it.tag}${n}_${k}`, seq.frames[k].b64));
+      const q = (p: string) => "'" + p.replace(/\\/g, '/').replace(/'/g, "'\\''") + "'";
+      let list = 'ffconcat version 1.0\n';
+      seq.frames.forEach((f, k) => { list += `file ${q(paths[k])}\nduration ${Math.max(0.001, f.dur).toFixed(4)}\n`; });
+      list += `file ${q(paths[paths.length - 1])}\n`;
+      const listPath = join(dirname(paths[0]), `${it.tag}${n}.ffconcat`);
+      await Api.writeText(listPath, list);
+      overlays.push({ path: listPath, concat: true, start: it.a, end: it.b, x: seq.x, y: seq.y, fadeIn: 0, fadeOut: 0 });
     }
     this.prep.set('Preparing overlays');
     const br = this.store.branding();
@@ -156,6 +161,7 @@ export class Exporter {
       kind, path, layer, start: c.start, length: c.length, inPoint: c.inPoint, region: c.region, lead: c.lead, looped: c.loop && kind !== 'image',
       hasAudio, audioOn: c.audioOn && !trackMuted, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
       transitionIn: c.transitionIn, transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
+      speed: kind === 'image' ? 1 : c.speed || 1, zoom: c.zoom || 1, panX: c.panX ?? 0.5, panY: c.panY ?? 0.5, darkness: c.darkness || 0,
     };
   }
 
@@ -175,6 +181,18 @@ export class Exporter {
         tall, start: 0, end: test ? Math.min(20, end) : end,
       });
       this.store.notify('Added to the render queue');
+    } catch (e) { this.fail(e); }
+  }
+  /** Export only part of the project (from/to in seconds). */
+  async exportRange(from: number, to: number) {
+    try {
+      const d = this.store.doc();
+      const end = Math.min(to, contentEnd(d));
+      if (!(end - from >= 0.5)) throw new Error('Choose a part that is at least half a second long.');
+      const tall = this.shapeTall();
+      const tag = `${Math.floor(from / 60)}m${Math.floor(from % 60)}s`;
+      await this.queue({ name: `${d.name} (part)`, base: `${d.name}-part-${tag}` + (tall ? '-tall' : ''), tall, start: Math.max(0, from), end });
+      this.store.notify('Part added to the render queue');
     } catch (e) { this.fail(e); }
   }
   async exportShorts(ids: string[]) {

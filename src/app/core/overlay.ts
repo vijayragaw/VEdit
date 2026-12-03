@@ -4,7 +4,7 @@
  * Tamil shaping is done by the browser engine (correct vowel signs and conjuncts).
  */
 import { Api } from './tauri';
-import { Branding, Card, EnterAnim, Lyric, LyricStyle } from './models';
+import { Branding, Card, Lyric, LyricStyle } from './models';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const ease = (q: number) => 1 - Math.pow(1 - clamp(q), 3);
@@ -31,11 +31,17 @@ export interface Layout {
   fs: number;
   sfs: number;
   lines: Line[];
+  xc: number;
+  yc: number;
+  total: number;
   nWords: number;
   bbox: { x: number; y: number; w: number; h: number };
 }
 
 const baseSize = (W: number, H: number) => (H > W ? W * 0.085 : W * 0.05);
+
+/** Words of a line ('|' only marks a line break). */
+export const wordsOf = (s: string) => String(s).replace(/\|/g, ' ').split(/\s+/).filter(Boolean);
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number, spaceW: number): { words: WordBox[]; width: number }[] {
   const words = text.split(/\s+/).filter(Boolean);
@@ -60,105 +66,227 @@ export function layoutLyric(ctx: CanvasRenderingContext2D, ly: Lyric, st: LyricS
   ctx.font = fontStr(st.font, fs, st.bold, st.italic);
   (ctx as any).letterSpacing = ls + 'px';
   const space = ctx.measureText(' ').width * (st.wordSpacing / 100);
-  const main = wrap(ctx, ly.text, W * 0.88, space);
+  const main = ly.text.split('|').flatMap((seg) => wrap(ctx, seg, W * 0.88, space));
   let sub: { words: WordBox[]; width: number }[] = [];
   if (st.showSub && ly.sub.trim()) {
     ctx.font = fontStr(st.subFont, sfs, st.bold, st.italic);
     (ctx as any).letterSpacing = '0px';
-    sub = wrap(ctx, ly.sub, W * 0.88, ctx.measureText(' ').width);
+    sub = ly.sub.split('|').flatMap((seg) => wrap(ctx, seg, W * 0.88, ctx.measureText(' ').width));
   }
   ctx.restore();
   const lh = fs * (st.lineSpacing / 100), slh = sfs * 1.35, gap = sub.length ? fs * 0.2 : 0;
   const total = main.length * lh + gap + sub.length * slh;
   const yc = H * ((ly.y ?? st.y) / 100);
+  const xc = W * ((st.x ?? 50) / 100);
   let y = yc - total / 2;
   const lines: Line[] = [];
   for (const r of main) { lines.push({ words: r.words, width: r.width, y: y + lh / 2, sub: false }); y += lh; }
   y += gap;
   for (const r of sub) { lines.push({ words: r.words, width: r.width, y: y + slh / 2, sub: true }); y += slh; }
   let minX = W, maxX = 0;
-  for (const l of lines) { const x0 = (W - l.width) / 2; minX = Math.min(minX, x0); maxX = Math.max(maxX, x0 + l.width); }
+  for (const l of lines) { const x0 = xc - l.width / 2; minX = Math.min(minX, x0); maxX = Math.max(maxX, x0 + l.width); }
   const pad = fs * 0.55 + st.outlineWidth * fs / 30;
   const x = Math.max(0, Math.floor(minX - pad)), y0 = Math.max(0, Math.floor(yc - total / 2 - pad));
   const x1 = Math.min(W, Math.ceil(maxX + pad)), y1 = Math.min(H, Math.ceil(yc + total / 2 + pad));
-  return { fs, sfs, lines, nWords: main.reduce((n, r) => n + r.words.length, 0), bbox: { x, y: y0, w: Math.max(2, x1 - x), h: Math.max(2, y1 - y0) } };
+  return {
+    fs, sfs, lines, xc, yc, total,
+    nWords: main.reduce((n, r) => n + r.words.length, 0),
+    bbox: { x, y: y0, w: Math.max(2, x1 - x), h: Math.max(2, y1 - y0) },
+  };
+}
+
+/** Time each word is sung: tapped times where set, the rest spread evenly in between. */
+export function wordTimes(words: (number | null)[] | null | undefined, n: number, t0: number, end: number): number[] {
+  const span = isFinite(end) ? end : t0 + n * 0.5;
+  const K: (number | null)[] = new Array(n + 2).fill(null); // K[i+1] = time of word i; K[0] = start, K[n+1] = end
+  K[0] = t0;
+  const w = words ?? [];
+  for (let i = 0; i < n; i++) if (w[i] != null) K[i + 1] = w[i]!;
+  K[n + 1] = Math.max(span, t0 + 0.1);
+  const out: number[] = [];
+  let p = 0;
+  for (let i = 1; i <= n; i++) {
+    if (K[i] != null) { out.push(K[i]!); p = i; continue; }
+    let q = i;
+    while (K[q] == null) q++;
+    const pt = K[p]!, nt = K[q]!;
+    out.push(p === 0 ? pt + ((nt - pt) * (i - 1)) / (q - 1 || 1) : pt + ((nt - pt) * (i - p)) / (q - p));
+  }
+  return out;
+}
+const wordTimed = (st: LyricStyle, ly: Lyric) =>
+  st.enter === 'karaoke' || ((st.enter === 'word' || st.enter === 'wordup') && !!ly.words?.some((v) => v != null));
+
+/** Moments of a line that change over time (used to decide which frames to render on export). */
+export function animWindows(ly: Lyric, st: LyricStyle, L: Layout, start: number, end: number): [number, number][] {
+  const out: [number, number][] = [];
+  if (st.enter !== 'none') {
+    if (wordTimed(st, ly)) {
+      for (const t of wordTimes(ly.words, L.nWords, start, end)) out.push([t, t + (st.enter === 'karaoke' ? 0.12 : 0.22)]);
+    } else out.push([start, start + Math.max(0.05, st.enterDur)]);
+  }
+  if (st.exit !== 'none') out.push([end - Math.max(0.05, st.exitDur), end]);
+  return out;
 }
 
 export interface DrawOpts {
-  alpha?: number;
-  dx?: number;
-  dy?: number;
-  wordAlpha?: (i: number) => number; // main-line words
-  subAlpha?: number;
   originX?: number; // subtract from positions (for cropped PNGs)
   originY?: number;
+  noAnim?: boolean; // draw the fully shown line (thumbnails in pickers)
 }
 
-export function drawLyric(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric, st: LyricStyle, W: number, o: DrawOpts = {}) {
+/**
+ * Draws one lyric line (or title) as it looks at time t. Used by the live preview AND to make the
+ * PNG frames FFmpeg overlays on export, so the preview matches the exported video.
+ */
+export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric, st: LyricStyle, t: number, start: number, end: number, o: DrawOpts = {}) {
+  const en = o.noAnim ? 'none' : st.enter, ex = o.noAnim ? 'none' : st.exit;
+  const dE = Math.max(0.05, st.enterDur), dX = Math.max(0.05, st.exitDur);
+  const fs = L.fs, n = L.nWords;
+  const q = en === 'none' ? 1 : clamp((t - start) / dE), p = ease(q);
+  const WT = !o.noAnim && wordTimed(st, ly) ? wordTimes(ly.words, n, start, end) : null;
+  const x = ex === 'none' || !isFinite(end) ? 0 : clamp((t - (end - dX)) / dX);
+  const ox = o.originX ?? 0, oy = o.originY ?? 0;
   ctx.save();
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
   ctx.lineJoin = 'round';
-  const ox = o.originX ?? 0, oy = o.originY ?? 0;
+  if (st.box) {
+    // rounded box behind the text (titles)
+    let a = en === 'none' ? 1 : en === 'karaoke' ? 1 : p;
+    if (x > 0) a *= 1 - x;
+    const b = L.bbox, r = fs * 0.25;
+    ctx.globalAlpha = clamp(a);
+    ctx.fillStyle = st.box;
+    ctx.beginPath();
+    (ctx as any).roundRect ? (ctx as any).roundRect(b.x + fs * 0.25 - ox, b.y + fs * 0.25 - oy, b.w - fs * 0.5, b.h - fs * 0.5, r) : ctx.rect(b.x - ox, b.y - oy, b.w, b.h);
+    ctx.fill();
+  }
+  const allShown = (idx: number) => idx >= n;
   let idx = 0;
+  let lastWordA = 1;
   for (const l of L.lines) {
-    const fs = l.sub ? L.sfs : L.fs;
-    ctx.font = fontStr(l.sub ? st.subFont : st.font, fs, st.bold, st.italic);
-    (ctx as any).letterSpacing = l.sub ? '0px' : (st.letterSpacing * fs) / 50 + 'px';
-    const x0 = (W - l.width) / 2;
+    const lfs = l.sub ? L.sfs : fs;
+    ctx.font = fontStr(l.sub ? st.subFont : st.font, lfs, st.bold, st.italic);
+    (ctx as any).letterSpacing = l.sub ? '0px' : (st.letterSpacing * lfs) / 50 + 'px';
+    const x0 = L.xc - l.width / 2;
     for (const w of l.words) {
-      const a = (o.alpha ?? 1) * (l.sub ? o.subAlpha ?? 1 : o.wordAlpha ? o.wordAlpha(idx) : 1);
-      if (!l.sub) idx++;
+      let a = 1, dx = 0, dy = 0, sc = 1, bl = 0, sung = 0;
+      const i = idx;
+      switch (en) {
+        case 'fade': a = p; break;
+        case 'up': a = p; dy = (1 - p) * fs * 0.7; break;
+        case 'down': a = p; dy = -(1 - p) * fs * 0.7; break;
+        case 'left': a = p; dx = (1 - p) * fs * 1.5; break;
+        case 'right': a = p; dx = -(1 - p) * fs * 1.5; break;
+        case 'zin': a = p; sc = 0.7 + 0.3 * p; break;
+        case 'zout': a = p; sc = 1.5 - 0.5 * p; break;
+        case 'blur': a = p; bl = (1 - p) * fs * 0.25; break;
+        case 'bounce': { const b = q - 1, pb = 1 + 2.70158 * b * b * b + 1.70158 * b * b; dy = (1 - pb) * fs; a = clamp(q * 4); break; }
+        case 'word':
+          if (l.sub) { a = allShown(idx) ? lastWordA : 0; break; }
+          a = WT ? clamp((t - WT[i]) / 0.15) : clamp(q * n - i); break;
+        case 'wordup': {
+          if (l.sub) { a = allShown(idx) ? lastWordA : 0; break; }
+          const v = WT ? clamp((t - WT[i]) / 0.2) : clamp(q * n - i); a = v; dy = (1 - v) * fs * 0.5; break;
+        }
+        case 'karaoke': {
+          if (l.sub) break;
+          const v = clamp((t - WT![i]) / 0.12); a = 0.35 + 0.65 * v; sung = v; break;
+        }
+      }
+      if (!l.sub) { lastWordA = a; idx++; }
+      if (x > 0) {
+        switch (ex) {
+          case 'fade': a *= 1 - x; break;
+          case 'up': dy -= x * fs * 0.7; a *= 1 - x; break;
+          case 'down': dy += x * fs * 0.7; a *= 1 - x; break;
+          case 'zoom': sc *= 1 - 0.3 * x; a *= 1 - x; break;
+          case 'blur': bl += x * fs * 0.25; a *= 1 - x; break;
+        }
+      }
       if (a <= 0.003) continue;
+      ctx.save();
       ctx.globalAlpha = clamp(a);
-      const px = x0 + w.x - ox + (o.dx ?? 0), py = l.y - oy + (o.dy ?? 0);
+      ctx.filter = bl > 0.3 ? `blur(${bl}px)` : 'none';
+      // scale around the centre of the text block
+      ctx.translate(L.xc + dx - ox, L.yc + dy - oy);
+      ctx.scale(sc, sc);
+      const px = x0 + w.x - L.xc, py = l.y - L.yc;
       if (st.outlineWidth > 0) {
         ctx.shadowBlur = 0;
         ctx.strokeStyle = st.outlineColor;
-        ctx.lineWidth = (st.outlineWidth * fs) / 30;
+        ctx.lineWidth = (st.outlineWidth * lfs) / 30;
         ctx.strokeText(w.w, px, py);
       }
-      ctx.shadowColor = 'rgba(0,0,0,.8)';
-      ctx.shadowBlur = (fs * st.shadow) / 100 * 0.4;
+      ctx.shadowColor = st.shadowColor || '#000';
+      ctx.shadowBlur = (lfs * st.shadow) / 100 * 0.4;
       ctx.fillStyle = l.sub ? st.subColor : ly.color ?? st.color;
+      if (sung > 0) {
+        ctx.fillStyle = st.hiColor;
+        if (st.glow > 0) { ctx.shadowColor = st.hiColor; ctx.shadowBlur = Math.max(ctx.shadowBlur, lfs * (st.glow / 100) * 0.5 * sung); }
+      }
       ctx.fillText(w.w, px, py);
+      ctx.restore();
     }
   }
   ctx.restore();
 }
 
-/** Enter/exit animation state at time t for a line shown from `start` to `end`. */
-export function animState(st: LyricStyle, L: Layout, t: number, start: number, end: number) {
-  const q = st.enter === 'none' ? 1 : clamp((t - start) / Math.max(0.05, st.enterDur));
-  const p = ease(q);
-  let alpha = 1, dx = 0, dy = 0, words: number | null = null;
-  const dist = slideDistance(st.enter, L.fs);
-  switch (st.enter as EnterAnim) {
-    case 'fade': alpha = p; break;
-    case 'up': alpha = p; dy = (1 - p) * dist; break;
-    case 'down': alpha = p; dy = -(1 - p) * dist; break;
-    case 'left': alpha = p; dx = (1 - p) * dist; break;
-    case 'right': alpha = p; dx = -(1 - p) * dist; break;
-    case 'word': words = q * L.nWords; break;
-  }
-  if (st.exit === 'fade') alpha *= 1 - clamp((t - (end - st.exitDur)) / Math.max(0.05, st.exitDur));
-  return { alpha, dx, dy, words };
-}
-export const slideDistance = (e: EnterAnim, fs: number) => (e === 'left' || e === 'right' ? fs * 2.2 : fs * 0.9);
-
 /* ------------------------------ PNG rendering ------------------------------ */
 export interface Png { b64: string; x: number; y: number; w: number; h: number }
 const strip = (url: string) => url.replace(/^data:image\/png;base64,/, '');
 
-export function lyricPng(ly: Lyric, st: LyricStyle, W: number, H: number, wordsShown?: number): Png {
+/** The part of the frame a line can reach while it animates (full width, its height plus room for motion). */
+export function lyricBand(L: Layout, W: number, H: number) {
+  const m = L.fs * 1.4;
+  const y = Math.max(0, Math.floor(L.bbox.y - m)), y1 = Math.min(H, Math.ceil(L.bbox.y + L.bbox.h + m));
+  return { x: 0, y, w: W, h: Math.max(2, y1 - y) };
+}
+
+export interface FrameSeq { x: number; y: number; w: number; h: number; frames: { b64: string; dur: number }[] }
+
+/**
+ * Renders a line as a list of PNG frames with durations: one frame for every 1/fps step while it
+ * animates, and a single frame for each still part. Identical neighbours are merged.
+ */
+export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, start: number, end: number, fps: number): FrameSeq {
   const probe = document.createElement('canvas').getContext('2d')!;
   const L = layoutLyric(probe, ly, st, W, H);
+  const band = lyricBand(L, W, H);
   const c = document.createElement('canvas');
-  c.width = L.bbox.w; c.height = L.bbox.h;
+  c.width = band.w; c.height = band.h;
   const g = c.getContext('2d')!;
-  const wa = wordsShown == null ? undefined : (i: number) => (i < wordsShown ? 1 : 0);
-  drawLyric(g, L, ly, st, W, { originX: L.bbox.x, originY: L.bbox.y, wordAlpha: wa, subAlpha: wordsShown == null || wordsShown >= L.nWords ? 1 : 0 });
-  return { b64: strip(c.toDataURL('image/png')), ...L.bbox };
+  const ts = new Set<number>([start]);
+  const step = 1 / Math.max(10, Math.min(60, fps));
+  let budget = 900;
+  for (const [a, b] of animWindows(ly, st, L, start, end)) {
+    for (let t = Math.max(start, a); t < Math.min(end, b + step) && budget > 0; t += step, budget--) ts.add(+t.toFixed(4));
+    if (b < end) ts.add(+Math.max(start, b).toFixed(4));
+  }
+  const times = [...ts].filter((t) => t >= start && t < end).sort((a, b) => a - b);
+  const frames: { b64: string; dur: number }[] = [];
+  for (let k = 0; k < times.length; k++) {
+    const t = times[k], next = k + 1 < times.length ? times[k + 1] : end;
+    g.clearRect(0, 0, band.w, band.h);
+    drawLyricAt(g, L, ly, st, t, start, end, { originX: band.x, originY: band.y });
+    const b64 = strip(c.toDataURL('image/png'));
+    const last = frames[frames.length - 1];
+    if (last && last.b64 === b64) last.dur += next - t;
+    else frames.push({ b64, dur: next - t });
+  }
+  return { ...band, frames };
+}
+
+/** One still PNG of a line at time t (thumbnails). */
+export function lyricPngAt(ly: Lyric, st: LyricStyle, W: number, H: number, t: number, start: number, end: number): Png {
+  const probe = document.createElement('canvas').getContext('2d')!;
+  const L = layoutLyric(probe, ly, st, W, H);
+  const band = lyricBand(L, W, H);
+  const c = document.createElement('canvas');
+  c.width = band.w; c.height = band.h;
+  drawLyricAt(c.getContext('2d')!, L, ly, st, t, start, end, { originX: band.x, originY: band.y });
+  return { b64: strip(c.toDataURL('image/png')), ...band };
 }
 
 /* -------------------------------- branding -------------------------------- */

@@ -1,9 +1,10 @@
 import { Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine } from '../core/engine';
-import { Clip, Lyric, Short } from '../core/models';
+import { Clip, Lyric, Short, Title } from '../core/models';
 import { Api } from '../core/tauri';
 import { Wave } from '../ui/ui';
+import { Icon } from '../ui/icons';
 import { effEnd } from '../core/lyrics';
 
 const HD = 150; // header column width
@@ -12,26 +13,29 @@ type Drag =
   | { kind: 'clip'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; len0: number; moved: boolean }
   | { kind: 'lyric'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number; hadEnd: boolean }
   | { kind: 'short'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
+  | { kind: 'title'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
   | { kind: 'ruler' };
 
 @Component({
   selector: 've-timeline',
-  imports: [Wave],
+  imports: [Wave, Icon],
   template: `
   <div class="bar">
-    <button class="sm" (click)="store.splitAtPlayhead() || store.notify('Move the playhead over a clip first.')" title="Split at playhead (S)">✂ Split</button>
-    <button class="sm danger" [disabled]="!store.selectedClip()" (click)="del()" title="Delete (Del)">🗑 Delete</button>
-    <button class="sm" [disabled]="!store.selectedClip()" (click)="dup()">⧉ Duplicate</button>
-    <button class="sm" [class.on]="store.selectedClip()?.loop" [disabled]="!canLoop()" (click)="toggleLoop()" title="Loop clip (L)">⟳ Loop</button>
-    <span class="gap"></span>
-    <button class="sm" [class.on]="store.snapOn()" (click)="store.snapOn.set(!store.snapOn())" title="Snap to edges and playhead">🧲 Snap</button>
-    <button class="sm" (click)="store.addTrack('video')">+ Video track</button>
-    <button class="sm" (click)="store.addTrack('audio')">+ Audio track</button>
+    <button class="ib" (click)="store.splitAtPlayhead() || store.notify('Move the playhead over a clip first.')" title="Split at playhead (S)" aria-label="Split"><ve-icon name="split" /></button>
+    <button class="ib" [disabled]="!store.selection()" (click)="del()" title="Delete (Del)" aria-label="Delete"><ve-icon name="trash" /></button>
+    <button class="ib" [disabled]="!store.selectedClip() && !store.selectedTitle()" (click)="dup()" title="Duplicate (Ctrl+D)" aria-label="Duplicate"><ve-icon name="copy" /></button>
+    <button class="ib" [class.on]="store.selectedClip()?.loop" [disabled]="!canLoop()" (click)="toggleLoop()" title="Repeat clip (L)" aria-label="Repeat clip"><ve-icon name="loop" /></button>
+    <span class="div"></span>
+    <button class="ib" [class.on]="store.snapOn()" (click)="store.snapOn.set(!store.snapOn())" title="Snap to edges and playhead" aria-label="Snap"><ve-icon name="magnet" /></button>
+    <button class="sm ghost" (click)="store.addTrack('video')" title="Add a video track">+ Video track</button>
+    <button class="sm ghost" (click)="store.addTrack('audio')" title="Add an audio track">+ Audio track</button>
     <span class="sp"></span>
-    <button class="sm ghost" (click)="zoomBy(1/1.4)" aria-label="Zoom out">−</button>
-    <input type="range" min="0" max="100" [value]="zoomPos()" (input)="setZoomPos(+$any($event.target).value)" aria-label="Timeline zoom" style="width:130px"/>
-    <button class="sm ghost" (click)="zoomBy(1.4)" aria-label="Zoom in">+</button>
-    <button class="sm" (click)="fit()">Fit</button>
+    <span class="tc">{{ clock(store.time()) }}</span>
+    <span class="div"></span>
+    <button class="ib" (click)="zoomBy(1/1.4)" title="Zoom out (Ctrl+scroll)" aria-label="Zoom out"><ve-icon name="zoomOut" /></button>
+    <input type="range" min="0" max="100" [value]="zoomPos()" (input)="setZoomPos(+$any($event.target).value)" aria-label="Timeline zoom" style="width:110px"/>
+    <button class="ib" (click)="zoomBy(1.4)" title="Zoom in (Ctrl+scroll)" aria-label="Zoom in"><ve-icon name="zoomIn" /></button>
+    <button class="ib" (click)="fit()" title="Fit the whole project" aria-label="Fit"><ve-icon name="fit" /></button>
   </div>
   <div class="body" #body (wheel)="onWheel($event)">
     <div class="inner" [style.width.px]="HD + laneW()">
@@ -42,7 +46,7 @@ type Drag =
         </div>
       </div>
       <div class="tr shorts">
-        <div class="hd">Shorts</div>
+        <div class="hd"><ve-icon name="shorts" [size]="13" /> Shorts</div>
         <div class="lane">
           @for (s of store.doc().shorts; track s.id) {
             <div class="blk short" [class.sel]="isSel('short', s.id)" [class.act]="store.activeShort() === s.id"
@@ -52,8 +56,19 @@ type Drag =
           }
         </div>
       </div>
+      <div class="tr ttl">
+        <div class="hd"><ve-icon name="text" [size]="13" /> Text</div>
+        <div class="lane">
+          @for (t of store.doc().titles; track t.id) {
+            <div class="blk title" [class.stk]="t.kind === 'sticker'" [class.sel]="isSel('title', t.id)" [style.left.px]="t.start*pps()"
+                 [style.width.px]="Math.max(8, (t.end-t.start)*pps())" (pointerdown)="titleDown($event, t)" [title]="t.text">
+              <i class="h l"></i><span>{{ t.text }}</span><i class="h r"></i>
+            </div>
+          }
+        </div>
+      </div>
       <div class="tr lyr">
-        <div class="hd">Lyrics</div>
+        <div class="hd"><ve-icon name="lyrics" [size]="13" /> Lyrics</div>
         <div class="lane">
           @for (l of timedLyrics(); track l.id) {
             <div class="blk lyric" [class.sel]="isSel('lyric', l.id)" [style.left.px]="l.start!*pps()"
@@ -66,10 +81,11 @@ type Drag =
       @for (t of store.doc().tracks; track t.id) {
         <div class="tr trk" [class.aud]="t.kind==='audio'" [attr.data-track]="t.id">
           <div class="hd">
+            <ve-icon [name]="t.kind === 'audio' ? 'audio' : 'video'" [size]="13" />
             <span class="nm">{{ t.name }}</span>
-            <button class="sm ghost" [class.on]="t.muted" (click)="store.setTrack(t.id, {muted: !t.muted})" [title]="t.muted ? 'Unmute track' : 'Mute track audio'" [attr.aria-label]="'Mute ' + t.name">{{ t.muted ? '🔇' : '🔊' }}</button>
-            <button class="sm ghost" (click)="store.rippleTrack(t.id)" title="Close gaps on this track" [attr.aria-label]="'Close gaps on ' + t.name">⇥</button>
-            <button class="sm ghost" (click)="store.removeTrack(t.id)" title="Remove empty track" [attr.aria-label]="'Remove ' + t.name">×</button>
+            <button class="ib s" [class.on]="t.muted" (click)="store.setTrack(t.id, {muted: !t.muted})" [title]="t.muted ? 'Unmute track' : 'Mute track sound'" [attr.aria-label]="'Mute ' + t.name"><ve-icon [name]="t.muted ? 'mute' : 'volume'" [size]="13" /></button>
+            <button class="ib s" (click)="store.rippleTrack(t.id)" title="Close gaps on this track" [attr.aria-label]="'Close gaps on ' + t.name"><ve-icon name="gap" [size]="13" /></button>
+            <button class="ib s" (click)="store.removeTrack(t.id)" title="Remove empty track" [attr.aria-label]="'Remove ' + t.name"><ve-icon name="close" [size]="13" /></button>
           </div>
           <div class="lane" (dragover)="$event.preventDefault()" (drop)="drop($event, t.id)" (pointerdown)="laneDown($event)">
             @for (c of clipsOf(t.id); track c.id) {
@@ -80,7 +96,7 @@ type Drag =
                   <canvas class="wv" [wave]="peaksOf(c)" [inPoint]="c.inPoint" [region]="c.region" [lead]="c.lead" [length]="c.length" [pps]="pps()" [version]="store.peaksVersion()"></canvas>
                 }
                 @if (c.transitionIn) { <span class="tin" [style.width.px]="Math.max(10, c.transitionIn.duration*pps())" title="Transition in: {{c.transitionIn.kind}}"></span> }
-                <span class="lbl">{{ nameOf(c) }}@if (c.loop) { <b> ⟳</b> }@if (missing(c)) { <b class="miss"> ⚠ missing</b> }</span>
+                <span class="lbl">@if (c.speed !== 1) { <b class="bdg">{{ c.speed }}×</b> }@if (c.loop) { <b class="bdg">⟳</b> }{{ nameOf(c) }}@if (missing(c)) { <b class="miss"> ⚠ missing</b> }</span>
                 <i class="h l"></i><i class="h r"></i>
               </div>
             }
@@ -92,14 +108,20 @@ type Drag =
   </div>`,
   styles: [`
     :host{display:flex;flex-direction:column;min-height:0;height:100%;background:var(--bg1);border-top:1px solid var(--line)}
-    .bar{display:flex;gap:6px;align-items:center;padding:5px 10px;border-bottom:1px solid var(--line);flex-wrap:nowrap;overflow:hidden}
-    .gap{width:10px}
+    .bar{display:flex;gap:4px;align-items:center;padding:4px 10px;border-bottom:1px solid var(--line);flex-wrap:nowrap;overflow:hidden;background:var(--bg1)}
+    .div{width:1px;height:18px;background:var(--line);margin:0 4px}
+    .tc{font:600 12px ui-monospace,Consolas,monospace;color:var(--ink2);padding:0 6px}
+    .ib{display:inline-grid;place-items:center;width:28px;height:26px;padding:0;background:transparent;border-color:transparent;color:var(--ink2)}
+    .ib:hover:not(:disabled){background:var(--bg3);color:var(--ink)}
+    .ib.on{background:var(--acbg);color:var(--ac2);border-color:transparent}
+    .ib.s{width:22px;height:22px;display:none}
+    .tr:hover .hd .ib.s,.hd .ib.s.on{display:inline-grid}
     .body{flex:1;overflow:auto;position:relative;min-height:0}
     .inner{position:relative;min-width:100%}
     .tr{display:flex;align-items:stretch;border-bottom:1px solid var(--line);height:54px}
     .tr.ruler{height:26px;position:sticky;top:0;z-index:7;background:var(--bg2)}
-    .tr.shorts{height:26px}.tr.lyr{height:38px}
-    .hd{position:sticky;left:0;z-index:6;flex:0 0 ${HD}px;width:${HD}px;background:var(--bg2);border-right:1px solid var(--line);display:flex;align-items:center;gap:2px;padding:0 6px;font-size:12px;color:var(--ink2)}
+    .tr.shorts{height:26px}.tr.lyr{height:36px}.tr.ttl{height:30px}
+    .hd{position:sticky;left:0;z-index:6;flex:0 0 ${HD}px;width:${HD}px;background:var(--bg1);border-right:1px solid var(--line);display:flex;align-items:center;gap:5px;padding:0 8px;font-size:12px;color:var(--ink2)}
     .tr.ruler .hd{z-index:8}
     .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .lane{position:relative;flex:1}
@@ -108,9 +130,10 @@ type Drag =
     .tick{position:absolute;top:0;bottom:0;border-left:1px solid var(--line2);padding-left:4px;font-size:10px;color:var(--mute)}
     .tick b{font-weight:500;position:relative;top:6px}
     .ruler .lane{cursor:pointer}
-    .clip{position:absolute;top:4px;height:44px;border-radius:6px;background:#3b2f78 center/auto 100% repeat-x;border:1px solid #6d5bd0;overflow:hidden;cursor:grab;touch-action:none}
-    .clip.audio{background:#1f3b4d;border-color:#3d7a9c}
-    .clip.sel{border-color:#fff;box-shadow:0 0 0 1px var(--ac2),0 0 12px rgba(167,139,250,.5)}
+    .clip{position:absolute;top:4px;height:44px;border-radius:6px;background:#2b4c6f center/auto 100% repeat-x;border:1px solid #3f6d99;overflow:hidden;cursor:grab;touch-action:none}
+    .clip.audio{background:#173d36;border-color:#2a7a68}
+    .clip.sel{border-color:#fff;box-shadow:0 0 0 1px var(--ac),0 0 12px rgba(32,197,208,.45)}
+    .bdg{display:inline-block;background:rgba(0,0,0,.55);border-radius:4px;padding:0 4px;margin-right:4px;font-weight:600}
     .clip .lbl{position:absolute;left:6px;top:3px;right:6px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px #000;pointer-events:none}
     .clip .wv{position:absolute;left:0;bottom:2px;width:100%;height:26px;pointer-events:none}
     .clip .miss{color:#fbbf24}
@@ -119,13 +142,15 @@ type Drag =
     .h.l{left:0}.h.r{right:0}
     .h:hover{background:rgba(255,255,255,.35)}
     .blk{position:absolute;top:3px;bottom:3px;border-radius:5px;font-size:11px;padding:2px 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;touch-action:none;cursor:grab}
-    .blk.short{background:#5b3b8f;border:1px solid #a77be6}
-    .blk.short.act{background:#7c3aed}
-    .blk.lyric{background:#17483f;border:1px solid #2fa58b;top:4px;bottom:4px}
+    .blk.short{background:#4b3a7a;border:1px solid #8b75d6}
+    .blk.short.act{background:#6d4fd1}
+    .blk.lyric{background:#5a4210;border:1px solid #c79a2c;top:4px;bottom:4px}
+    .blk.title{background:#6b2350;border:1px solid #d0559c}
+    .blk.title.stk{background:#244a2a;border-color:#4fae5d}
     .blk.sel{border-color:#fff;box-shadow:0 0 0 1px var(--ac2)}
     .blk span{pointer-events:none}
-    .ph{position:absolute;top:0;bottom:0;width:0;z-index:9;pointer-events:none;border-left:2px solid #f43f5e}
-    .ph i{position:absolute;top:0;left:-7px;border:6px solid transparent;border-top:9px solid #f43f5e}
+    .ph{position:absolute;top:0;bottom:0;width:0;z-index:9;pointer-events:none;border-left:2px solid #fff}
+    .ph i{position:absolute;top:0;left:-7px;border:6px solid transparent;border-top:9px solid #fff}
   `],
 })
 export class Timeline {
@@ -172,8 +197,13 @@ export class Timeline {
   isSel(type: string, id: string) { const s = this.store.selection(); return s?.type === type && s.id === id; }
   canLoop() { const c = this.store.selectedClip(); return !!c && this.store.media(c.mediaId)?.kind !== 'image'; }
   toggleLoop() { const c = this.store.selectedClip(); if (c) this.store.setLoop(c.id, !c.loop); }
-  del() { const c = this.store.selectedClip(); if (c) this.store.removeClip(c.id); }
-  dup() { const c = this.store.selectedClip(); if (c) this.store.duplicateClip(c.id); }
+  clock(t: number) { return `${Math.floor(t / 60).toString().padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`; }
+  del() {
+    const s = this.store.selection(); if (!s) return;
+    if (s.type === 'clip') this.store.removeClip(s.id); else if (s.type === 'title') this.store.removeTitle(s.id);
+    else if (s.type === 'lyric') this.store.removeLyric(s.id); else this.store.removeShort(s.id);
+  }
+  dup() { const c = this.store.selectedClip(); if (c) this.store.duplicateClip(c.id); const t = this.store.selectedTitle(); if (t) this.store.duplicateTitle(t.id); }
 
   private laneEl(): HTMLElement | null { return this.body().nativeElement.querySelector('.ruler .lane'); }
   private timeAt(clientX: number): number {
@@ -206,6 +236,7 @@ export class Timeline {
     for (const c of d.clips) if (c.id !== excludeClip) pts.push(c.start, c.start + c.length);
     for (const l of d.lyrics) if (l.start != null) pts.push(l.start, this.lEnd(l));
     for (const s of d.shorts) pts.push(s.start, s.end);
+    for (const t of d.titles) pts.push(t.start, t.end);
     return pts;
   }
   private snap(t: number, pts: number[]): number {
@@ -252,6 +283,16 @@ export class Timeline {
     const mode = t.classList.contains('l') ? 'l' : t.classList.contains('r') ? 'r' : 'move';
     this.store.selection.set({ type: 'short', id: s.id });
     this.drag = { kind: 'short', mode, id: s.id, x0: e.clientX, start0: s.start, end0: s.end };
+    this.store.beginGesture();
+    this.listen();
+  }
+
+  titleDown(e: PointerEvent, ti: Title) {
+    e.preventDefault(); e.stopPropagation();
+    const t = e.target as HTMLElement;
+    const mode = t.classList.contains('l') ? 'l' : t.classList.contains('r') ? 'r' : 'move';
+    this.store.selection.set({ type: 'title', id: ti.id });
+    this.drag = { kind: 'title', mode, id: ti.id, x0: e.clientX, start0: ti.start, end0: ti.end };
     this.store.beginGesture();
     this.listen();
   }
@@ -303,6 +344,13 @@ export class Timeline {
       } else {
         this.store.updateLyric(d.id, { end: +Math.max(d.start0 + 0.1, this.snap(d.end0 + dt, pts)).toFixed(2) });
       }
+    } else if (d.kind === 'title') {
+      const pts = this.snapPoints();
+      if (d.mode === 'move') {
+        const s = Math.max(0, this.snap(d.start0 + dt, pts)), len = d.end0 - d.start0;
+        this.store.updateTitle(d.id, { start: +s.toFixed(2), end: +(s + len).toFixed(2) });
+      } else if (d.mode === 'l') this.store.updateTitle(d.id, { start: +Math.max(0, Math.min(this.snap(d.start0 + dt, pts), d.end0 - 0.1)).toFixed(2) });
+      else this.store.updateTitle(d.id, { end: +Math.max(d.start0 + 0.1, this.snap(d.end0 + dt, pts)).toFixed(2) });
     } else if (d.kind === 'short') {
       const pts = this.snapPoints();
       if (d.mode === 'move') {

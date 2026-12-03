@@ -20,17 +20,18 @@ pub struct REffect {
     pub grayscale: bool,
     pub sepia: bool,
     pub vignette: bool,
+    pub hue: f64, // degrees
 }
 impl Default for REffect {
     fn default() -> Self {
-        REffect { brightness: 0.0, contrast: 1.0, saturation: 1.0, blur: 0.0, grayscale: false, sepia: false, vignette: false }
+        REffect { brightness: 0.0, contrast: 1.0, saturation: 1.0, blur: 0.0, grayscale: false, sepia: false, vignette: false, hue: 0.0 }
     }
 }
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RTransition {
-    pub kind: String, // fade | dissolve | slide-left | slide-right | slide-up | slide-down
+    pub kind: String, // fade | flash | dissolve | slide-left | slide-right | slide-up | slide-down
     pub duration: f64,
 }
 
@@ -54,7 +55,12 @@ pub struct RClip {
     pub transition_in: Option<RTransition>,
     pub transition_out: Option<RTransition>,
     pub effect: REffect,
-    pub fit: String, // cover | contain
+    pub fit: String, // cover | contain | blur
+    pub speed: f64,  // source seconds per timeline second
+    pub zoom: f64,   // 1..3
+    pub pan_x: f64,  // 0..1
+    pub pan_y: f64,  // 0..1
+    pub darkness: f64, // 0..0.85
 }
 impl Default for RClip {
     fn default() -> Self {
@@ -62,6 +68,7 @@ impl Default for RClip {
             kind: "video".into(), path: String::new(), layer: 0, start: 0.0, length: 0.0, in_point: 0.0, region: 0.0, lead: 0.0,
             looped: false, has_audio: false, audio_on: false, volume: 1.0, fade_in: 0.0, fade_out: 0.0,
             transition_in: None, transition_out: None, effect: REffect::default(), fit: "cover".into(),
+            speed: 1.0, zoom: 1.0, pan_x: 0.5, pan_y: 0.5, darkness: 0.0,
         }
     }
 }
@@ -85,10 +92,12 @@ pub struct ROverlay {
     pub fade_in: f64,
     pub fade_out: f64,
     pub slide: Option<RSlide>,
+    /// `path` is an ffconcat list of PNG frames with durations (animated text)
+    pub concat: bool,
 }
 impl Default for ROverlay {
     fn default() -> Self {
-        ROverlay { path: String::new(), start: 0.0, end: 0.0, x: 0.0, y: 0.0, fade_in: 0.0, fade_out: 0.0, slide: None }
+        ROverlay { path: String::new(), start: 0.0, end: 0.0, x: 0.0, y: 0.0, fade_in: 0.0, fade_out: 0.0, slide: None, concat: false }
     }
 }
 
@@ -142,12 +151,13 @@ pub fn clip_to_range(c: &RClip, rs: f64, re: f64) -> Option<RClip> {
     }
     let mut o = c.clone();
     let cut_head = s - cs;
+    let src_cut = cut_head * speed_of(c);
     o.start = s - rs;
     o.length = e - s;
     if c.looped && c.region > 0.0 {
-        o.lead = (c.lead + cut_head) % c.region;
+        o.lead = (c.lead + src_cut) % c.region;
     } else {
-        o.in_point = c.in_point + cut_head;
+        o.in_point = c.in_point + src_cut;
     }
     if cut_head > 1e-6 {
         o.transition_in = None;
@@ -160,12 +170,43 @@ pub fn clip_to_range(c: &RClip, rs: f64, re: f64) -> Option<RClip> {
     Some(o)
 }
 
-fn norm_chain(w: u32, h: u32, fps: u32, fit: &str) -> String {
-    if fit == "contain" {
-        format!("fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1")
-    } else {
-        format!("fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1")
+fn speed_of(c: &RClip) -> f64 {
+    if c.kind == "image" || !(c.speed > 0.0) { 1.0 } else { c.speed.clamp(0.25, 4.0) }
+}
+
+/// Scales a clip into the w x h frame: fill (cover), whole picture with bars (contain) or whole
+/// picture over a blurred copy (blur); then zoom (z >= 1) and position (px, py in 0..1).
+/// `tag` keeps the labels of the blur branch unique.
+fn norm_chain(w: u32, h: u32, fps: u32, c: &RClip, tag: &str) -> String {
+    let z = if c.zoom > 0.0 { c.zoom.clamp(1.0, 3.0) } else { 1.0 };
+    let (px, py) = (c.pan_x.clamp(0.0, 1.0), c.pan_y.clamp(0.0, 1.0));
+    let (zw, zh) = (((w as f64) * z / 2.0).round() as u32 * 2, ((h as f64) * z / 2.0).round() as u32 * 2);
+    let fit_in = format!(
+        "scale={zw}:{zh}:force_original_aspect_ratio=decrease,crop='min(iw,{w})':'min(ih,{h})':'(iw-ow)*{px}':'(ih-oh)*{py}'",
+        px = n(px), py = n(py)
+    );
+    match c.fit.as_str() {
+        "contain" => format!("fps={fps},{fit_in},pad={w}:{h}:'(ow-iw)*{px}':'(oh-ih)*{py}':color=black,setsar=1", px = n(px), py = n(py)),
+        "blur" => format!(
+            "fps={fps},split[{tag}a][{tag}b];[{tag}a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},gblur=sigma=30,eq=brightness=-0.08,setsar=1[{tag}bg];\
+             [{tag}b]{fit_in},setsar=1[{tag}fg];[{tag}bg][{tag}fg]overlay=x='(W-w)*{px}':y='(H-h)*{py}',setsar=1",
+            px = n(px), py = n(py)
+        ),
+        _ => format!(
+            "fps={fps},scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{h}:'(iw-ow)*{px}':'(ih-oh)*{py}',setsar=1",
+            px = n(px), py = n(py)
+        ),
     }
+}
+
+/// atempo only accepts 0.5..2 in older FFmpeg builds, so larger changes are chained.
+fn atempo_chain(speed: f64) -> String {
+    let mut s = String::new();
+    let mut r = speed;
+    while r > 2.0 + 1e-9 { s += ",atempo=2"; r /= 2.0; }
+    while r < 0.5 - 1e-9 { s += ",atempo=0.5"; r /= 0.5; }
+    if (r - 1.0).abs() > 1e-4 { s += &format!(",atempo={}", n(r)); }
+    s
 }
 
 fn effect_chain(e: &REffect) -> String {
@@ -181,6 +222,9 @@ fn effect_chain(e: &REffect) -> String {
     }
     if e.sepia {
         s += ",colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131:0";
+    }
+    if e.hue.abs() > 0.5 {
+        s += &format!(",hue=h={}", n(e.hue.clamp(-180.0, 180.0)));
     }
     if e.vignette {
         s += ",vignette=PI/4";
@@ -265,22 +309,25 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
 
     for (k, (ci, c)) in vids.iter().enumerate() {
         let ext = ext_of(c);
-        let norm = norm_chain(w, h, fps, &c.fit);
+        let norm = norm_chain(w, h, fps, c, &format!("n{k}"));
+        let sp = speed_of(c);
+        let tempo = if (sp - 1.0).abs() > 1e-4 { format!(",setpts=(PTS-STARTPTS)/{}", n(sp)) } else { String::new() };
         let mut chain;
         if c.kind == "image" {
             let idx = add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(c.length + ext + 0.2)], &c.path);
             first_input.insert(*ci, idx);
             chain = format!("[{idx}:v]{norm}");
         } else {
-            let region = if c.region > 0.0 { c.region } else { c.length };
-            let single = !c.looped || (c.length <= region - c.lead + 1e-3);
+            let region = if c.region > 0.0 { c.region } else { c.length * sp };
+            let total = c.length * sp; // source seconds needed
+            let single = !c.looped || (total <= region - c.lead + 1e-3);
             if single {
                 let idx = add_input(&mut pre, &mut count, &[], &c.path);
                 first_input.insert(*ci, idx);
                 let st = if c.looped { c.in_point + c.lead } else { c.in_point };
-                chain = format!("[{idx}:v]trim=start={}:duration={},setpts=PTS-STARTPTS,{norm}", n(st), n(c.length));
+                chain = format!("[{idx}:v]trim=start={}:duration={},setpts=PTS-STARTPTS{tempo},{norm}", n(st), n(total));
             } else {
-                let mut remaining = c.length;
+                let mut remaining = total;
                 let mut first = true;
                 let mut labels = vec![];
                 while remaining > 1e-3 && labels.len() < 600 {
@@ -291,15 +338,18 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                     }
                     first = false;
                     let lbl = format!("p{k}_{}", labels.len());
-                    g.push(format!("[{idx}:v]trim=start={}:duration={},setpts=PTS-STARTPTS,{norm}[{lbl}]", n(s), n(d)));
+                    g.push(format!("[{idx}:v]trim=start={}:duration={},setpts=PTS-STARTPTS,setsar=1[{lbl}]", n(s), n(d)));
                     labels.push(lbl);
                     remaining -= d;
                 }
                 let joined: String = labels.iter().map(|l| format!("[{l}]")).collect();
-                chain = format!("{joined}concat=n={}:v=1:a=0", labels.len());
+                chain = format!("{joined}concat=n={}:v=1:a=0{tempo},{norm}", labels.len());
             }
         }
         chain += &effect_chain(&c.effect);
+        if c.darkness > 0.005 {
+            chain += &format!(",drawbox=x=0:y=0:w=iw:h=ih:color=black@{}:t=fill", n(c.darkness.clamp(0.0, 0.9)));
+        }
         if ext > 0.0 {
             chain += &format!(",tpad=stop_mode=clone:stop_duration={}", n(ext));
         }
@@ -312,6 +362,7 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             let d = t.duration.min(c.length);
             match t.kind.as_str() {
                 "fade" => chain += &format!(",fade=t=in:st=0:d={}:color=black", n(d)),
+                "flash" => chain += &format!(",fade=t=in:st=0:d={}:color=white", n(d)),
                 "dissolve" => chain += &format!(",fade=t=in:st=0:d={}:alpha=1", n(d)),
                 k if k.starts_with("slide-") => {
                     let (dir, dist) = match k { "slide-left" => ("left", w as f64), "slide-right" => ("right", w as f64), "slide-up" => ("up", h as f64), _ => ("down", h as f64) };
@@ -324,6 +375,8 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             let d = t.duration.min(c.length);
             if t.kind == "dissolve" {
                 chain += &format!(",fade=t=out:st={}:d={}:alpha=1", n(c.length - d), n(d));
+            } else if t.kind == "flash" {
+                chain += &format!(",fade=t=out:st={}:d={}:color=white", n(c.length - d), n(d));
             } else {
                 chain += &format!(",fade=t=out:st={}:d={}:color=black", n(c.length - d), n(d));
             }
@@ -345,10 +398,19 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             continue;
         }
         let len = e - s;
-        let idx = add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(len + 0.1)], &o.path);
+        let idx = if o.concat {
+            add_input(&mut pre, &mut count, &["-f".into(), "concat".into(), "-safe".into(), "0".into()], &o.path)
+        } else {
+            add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(len + 0.1)], &o.path)
+        };
         overlay_inputs.push((idx, o));
         let j = overlay_inputs.len() - 1;
         let mut chain = format!("[{idx}:v]format=rgba");
+        if o.concat {
+            // frame list starts at the line's start; skip what lies before the render range
+            let skip = (rs - o.start).max(0.0);
+            chain += &format!(",setpts=PTS-STARTPTS,trim=start={}:duration={},setpts=PTS-STARTPTS", n(skip), n(len));
+        }
         let fi = if o.start >= rs { o.fade_in.min(len) } else { 0.0 };
         let fo = if o.end <= re { o.fade_out.min(len) } else { 0.0 };
         if fi > 0.01 {
@@ -368,7 +430,9 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             }
         }
         let next = format!("c{j}");
-        g.push(format!("[{cur}][o{j}]overlay=x='{xs}':y='{ys}':enable='between(t,{},{})':eof_action=pass[{next}]", n(s), n(e)));
+        // a frame list holds its last frame until the line ends (the enable window bounds it)
+        let eof = if o.concat { "repeat" } else { "pass" };
+        g.push(format!("[{cur}][o{j}]overlay=x='{xs}':y='{ys}':enable='between(t,{},{})':eof_action={eof}[{next}]", n(s), n(e)));
         cur = next;
     }
 
@@ -390,15 +454,18 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                 continue;
             }
             let idx = if c.kind == "audio" { add_input(&mut pre, &mut count, &[], &c.path) } else { match first_input.get(&ci) { Some(i) => *i, None => continue } };
-            let region = if c.region > 0.0 { c.region } else { c.length };
+            let sp = speed_of(c);
+            let total = c.length * sp;
+            let region = if c.region > 0.0 { c.region } else { total };
             let mut chain = format!("[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo");
-            if c.looped && c.length > region - c.lead + 1e-3 {
+            if c.looped && total > region - c.lead + 1e-3 {
                 chain += &format!(",atrim=start={}:duration={},asetpts=PTS-STARTPTS,aloop=loop=-1:size={},atrim=start={}:duration={},asetpts=PTS-STARTPTS",
-                    n(c.in_point), n(region), (region * 48000.0).ceil() as u64 + 2400, n(c.lead), n(c.length));
+                    n(c.in_point), n(region), (region * 48000.0).ceil() as u64 + 2400, n(c.lead), n(total));
             } else {
                 let st = if c.looped { c.in_point + c.lead } else { c.in_point };
-                chain += &format!(",atrim=start={}:duration={},asetpts=PTS-STARTPTS", n(st), n(c.length));
+                chain += &format!(",atrim=start={}:duration={},asetpts=PTS-STARTPTS", n(st), n(total));
             }
+            chain += &atempo_chain(sp);
             if (c.volume - 1.0).abs() > 1e-3 {
                 chain += &format!(",volume={}", n(c.volume.clamp(0.0, 4.0)));
             }
@@ -576,7 +643,7 @@ mod tests {
 
     #[test]
     fn overlay_slide_and_global_fade_are_planned() {
-        let o = ROverlay { path: "l.png".into(), start: 1.0, end: 4.0, x: 100.0, y: 500.0, fade_in: 0.3, fade_out: 0.3, slide: Some(RSlide { dir: "up".into(), distance: 40.0, duration: 0.5 }) };
+        let o = ROverlay { path: "l.png".into(), start: 1.0, end: 4.0, x: 100.0, y: 500.0, fade_in: 0.3, fade_out: 0.3, slide: Some(RSlide { dir: "up".into(), distance: 40.0, duration: 0.5 }), concat: false };
         let req = RenderRequest { end: 10.0, global_fade: 1.0, output: "o.mp4".into(), overlays: vec![o], ..Default::default() };
         let p = build_plan(&req).unwrap();
         assert!(p.graph.contains("pow(1-clip((t-1)/0.5,0,1),3)"));
@@ -632,7 +699,7 @@ mod tests {
         im.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.8 });
         let mut s = clip("audio", &p("song.wav"), 0, 0.0, 16.0); // loops the 3s song
         s.looped = true; s.audio_on = true; s.has_audio = true; s.region = 3.0; s.fade_in = 1.0; s.fade_out = 2.0; s.volume = 0.9;
-        let ov = ROverlay { path: p("lyric.png"), start: 2.0, end: 6.0, x: 20.0, y: 280.0, fade_in: 0.3, fade_out: 0.3, slide: Some(RSlide { dir: "up".into(), distance: 30.0, duration: 0.4 }) };
+        let ov = ROverlay { path: p("lyric.png"), start: 2.0, end: 6.0, x: 20.0, y: 280.0, fade_in: 0.3, fade_out: 0.3, slide: Some(RSlide { dir: "up".into(), distance: 30.0, duration: 0.4 }), concat: false };
 
         let req = RenderRequest {
             id: "t1".into(), output: p("out.mp4"), width: 640, height: 360, fps: 25, end: 16.0, global_fade: 0.5,
@@ -666,6 +733,70 @@ mod tests {
         } else {
             eprintln!("kept {}", d.display());
         }
+    }
+
+    #[test]
+    fn speed_fit_and_text_frames_are_planned() {
+        let mut a = clip("video", "a.mp4", 0, 0.0, 5.0);
+        a.speed = 2.0; a.region = 10.0; a.has_audio = true; a.audio_on = true;
+        a.fit = "blur".into(); a.zoom = 1.5; a.pan_x = 0.2; a.darkness = 0.3;
+        let o = ROverlay { path: "l.ffconcat".into(), start: 1.0, end: 4.0, concat: true, ..Default::default() };
+        let req = RenderRequest { width: 1280, height: 720, end: 5.0, output: "o.mp4".into(), clips: vec![a], overlays: vec![o], ..Default::default() };
+        let p = build_plan(&req).unwrap();
+        assert!(p.graph.contains("trim=start=0:duration=10,setpts=PTS-STARTPTS,setpts=(PTS-STARTPTS)/2"), "{}", p.graph);
+        assert!(p.graph.contains("gblur=sigma=30"));
+        assert!(p.graph.contains("drawbox=x=0:y=0:w=iw:h=ih:color=black@0.3:t=fill"));
+        assert!(p.graph.contains("atempo=2"));
+        assert!(p.pre.windows(2).any(|w| w[0] == "-f" && w[1] == "concat"));
+        assert!(p.graph.contains("eof_action=repeat"), "text frames must hold their last frame");
+        assert_eq!(atempo_chain(4.0), ",atempo=2,atempo=2");
+        assert_eq!(atempo_chain(0.25), ",atempo=0.5,atempo=0.5");
+        // a range cut in the middle of a fast clip moves the in-point by source seconds
+        let mut b = clip("video", "b.mp4", 0, 0.0, 10.0);
+        b.speed = 2.0;
+        let cut = clip_to_range(&b, 3.0, 8.0).unwrap();
+        assert!((cut.in_point - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn real_render_speed_blur_and_text_frames() {
+        if ffmpeg::version().is_none() { return; }
+        let d = std::env::temp_dir().join(format!("vedit-test-2-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "testsrc=size=640x480:rate=25:duration=6", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", &p("v.mp4")]);
+        for (i, c) in ["red", "green", "blue"].iter().enumerate() {
+            ff(&["-f", "lavfi", "-i", &format!("color=c={c}@0.8:size=640x100,format=rgba"), "-frames:v", "1", &p(&format!("f{i}.png"))]);
+        }
+        let list = format!("ffconcat version 1.0\nfile '{}'\nduration 0.5\nfile '{}'\nduration 0.5\nfile '{}'\nduration 1\nfile '{}'\n",
+            p("f0.png").replace('\\', "/"), p("f1.png").replace('\\', "/"), p("f2.png").replace('\\', "/"), p("f2.png").replace('\\', "/"));
+        std::fs::write(d.join("t.ffconcat"), list).unwrap();
+        let mut a = clip("video", &p("v.mp4"), 0, 0.0, 3.0);
+        a.speed = 2.0; a.region = 6.0; a.has_audio = true; a.audio_on = true; a.fit = "blur".into(); a.zoom = 1.2; a.darkness = 0.2;
+        let mut b = clip("video", &p("v.mp4"), 0, 3.0, 3.0);
+        b.speed = 0.5; b.region = 1.5; b.has_audio = true; b.audio_on = true; b.fit = "contain".into(); b.zoom = 1.5; b.pan_y = 0.0;
+        b.transition_in = Some(RTransition { kind: "flash".into(), duration: 0.5 });
+        b.effect.hue = 90.0;
+        let o = ROverlay { path: p("t.ffconcat"), start: 1.0, end: 3.0, x: 0.0, y: 300.0, concat: true, ..Default::default() };
+        let req = RenderRequest { id: "s1".into(), output: p("out.mp4"), width: 640, height: 360, fps: 25, end: 6.0, clips: vec![a, b], overlays: vec![o], ..Default::default() };
+        run(&req, &d).unwrap_or_else(|e| panic!("{e}"));
+        let j = probe_json(&p("out.mp4"));
+        let dur: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();
+        assert!((dur - 6.0).abs() < 0.3, "duration {dur}");
+        // range that starts inside the text frames
+        let mut r2 = req.clone();
+        r2.id = "s2".into(); r2.output = p("cut.mp4"); r2.start = 2.0; r2.end = 4.0;
+        run(&r2, &d).unwrap_or_else(|e| panic!("{e}"));
+        if std::env::var("VEDIT_KEEP").is_err() { let _ = std::fs::remove_dir_all(&d); } else { eprintln!("kept {}", d.display()); }
+    }
+
+    /// Renders a request saved by the editor (set VEDIT_E2E_REQ to its JSON file). Skipped otherwise.
+    #[test]
+    fn e2e_request_from_file() {
+        let Ok(path) = std::env::var("VEDIT_E2E_REQ") else { return; };
+        let req: RenderRequest = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let d = std::path::Path::new(&path).parent().unwrap().to_path_buf();
+        run(&req, &d).unwrap_or_else(|e| panic!("{e}"));
     }
 
     #[test]

@@ -4,6 +4,7 @@ export const contentEnd = (d: Project): number => {
   let m = 0;
   for (const c of d.clips) m = Math.max(m, c.start + c.length);
   for (const l of d.lyrics) m = Math.max(m, l.end ?? l.start ?? 0);
+  for (const t of d.titles ?? []) m = Math.max(m, t.end);
   return m;
 };
 
@@ -29,7 +30,7 @@ export function effectiveClips(d: Project, short?: Short | null): Clip[] {
   kept.push({
     id: 'short-bg-' + uid(), mediaId: m.id, track: bottom.id, start: short.start, inPoint: 0, region: m.kind === 'image' ? len : m.duration,
     lead: 0, length: len, loop: m.kind !== 'image', audioOn: false, volume: 1, fadeIn: 0, fadeOut: 0, transitionIn: null, transitionOut: null,
-    effect: defaultEffect(), fit: 'cover',
+    effect: defaultEffect(), fit: 'cover', speed: 1, zoom: 1, panX: 0.5, panY: 0.5, darkness: 0,
   });
   void region;
   return kept;

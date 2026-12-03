@@ -24,9 +24,10 @@ export interface Effect {
   grayscale: boolean;
   sepia: boolean;
   vignette: boolean;
+  hue: number; // -180..180 degrees
 }
 
-export type TransKind = 'fade' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down';
+export type TransKind = 'fade' | 'flash' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down';
 export interface Transition {
   kind: TransKind;
   duration: number;
@@ -56,8 +57,14 @@ export interface Clip {
   transitionIn: Transition | null;
   transitionOut: Transition | null;
   effect: Effect;
-  fit: 'cover' | 'contain';
+  fit: Fit;
+  speed: number; // 0.25..4 (source seconds per timeline second)
+  zoom: number; // 1..3
+  panX: number; // 0..1 (0.5 = centre)
+  panY: number; // 0..1
+  darkness: number; // 0..0.85
 }
+export type Fit = 'cover' | 'contain' | 'blur';
 
 export interface Lyric {
   id: string;
@@ -68,9 +75,12 @@ export interface Lyric {
   y: number | null; // per-line position override (% of height)
   size: number | null; // per-line size override (%)
   color: string | null;
+  words?: (number | null)[] | null; // tapped word times (W key)
 }
 
-export type EnterAnim = 'none' | 'fade' | 'up' | 'down' | 'left' | 'right' | 'word';
+export type EnterAnim =
+  | 'none' | 'fade' | 'up' | 'down' | 'left' | 'right' | 'zin' | 'zout' | 'blur' | 'bounce' | 'word' | 'wordup' | 'karaoke';
+export type ExitAnim = 'none' | 'fade' | 'up' | 'down' | 'zoom' | 'blur';
 export interface LyricStyle {
   font: string;
   subFont: string;
@@ -89,9 +99,24 @@ export interface LyricStyle {
   y: number; // % of height
   enter: EnterAnim;
   enterDur: number;
-  exit: 'none' | 'fade';
+  exit: ExitAnim;
   exitDur: number;
   showSub: boolean;
+  shadowColor: string;
+  hiColor: string; // sung word colour (karaoke)
+  glow: number; // 0..100 glow of sung words
+  x: number; // % of width, centre of the text
+  box: string | null; // background box colour behind the text (titles)
+}
+
+/** Text or sticker shown on the video for a time range (Titles row on the timeline). */
+export interface Title {
+  id: string;
+  kind: 'text' | 'sticker';
+  text: string;
+  start: number;
+  end: number;
+  style: LyricStyle;
 }
 
 export interface Card {
@@ -126,6 +151,7 @@ export interface Project {
   lyricStyle: LyricStyle;
   cards: Cards;
   shorts: Short[];
+  titles: Title[];
   customFonts: { name: string; path: string }[];
 }
 
@@ -143,22 +169,36 @@ export interface Branding {
   font: string;
 }
 
-export type Selection = { type: 'clip' | 'lyric' | 'short'; id: string } | null;
+export type Selection = { type: 'clip' | 'lyric' | 'short' | 'title'; id: string } | null;
 
-export const TAMIL_FONTS = [
-  'Noto Sans Tamil', 'Noto Serif Tamil', 'Hind Madurai', 'Mukta Malar', 'Catamaran', 'Baloo Thambi 2',
-  'Anek Tamil', 'Arima Madurai', 'Pavanam', 'Kavivanar', 'Tiro Tamil', 'Meera Inimai',
-];
-export const ENGLISH_FONTS = ['Inter', 'Poppins', 'Montserrat', 'Playfair Display'];
 
-export const defaultEffect = (): Effect => ({ brightness: 0, contrast: 1, saturation: 1, blur: 0, grayscale: false, sepia: false, vignette: false });
+export const defaultEffect = (): Effect => ({ brightness: 0, contrast: 1, saturation: 1, blur: 0, grayscale: false, sepia: false, vignette: false, hue: 0 });
 
 export const defaultLyricStyle = (): LyricStyle => ({
   font: 'Noto Sans Tamil', subFont: 'Inter', size: 100, subSize: 55, bold: true, italic: false,
   color: '#ffffff', subColor: '#d8cbff', outlineColor: '#000000', outlineWidth: 0, shadow: 30,
   lineSpacing: 145, wordSpacing: 100, letterSpacing: 0, y: 50,
   enter: 'fade', enterDur: 0.5, exit: 'fade', exitDur: 0.3, showSub: true,
+  shadowColor: '#000000', hiColor: '#ffd54a', glow: 40, x: 50, box: null,
 });
+
+export const defaultTitleStyle = (kind: 'text' | 'sticker'): LyricStyle => ({
+  ...defaultLyricStyle(), font: kind === 'sticker' ? 'Noto Sans Tamil' : 'Poppins', size: kind === 'sticker' ? 160 : 90,
+  shadow: kind === 'sticker' ? 20 : 40, y: kind === 'sticker' ? 30 : 80, enter: kind === 'sticker' ? 'bounce' : 'up', showSub: false,
+});
+
+/** Fills in fields that older project files do not have. */
+export function migrateProject(d: Project): Project {
+  const st = defaultLyricStyle();
+  d.lyricStyle = { ...st, ...d.lyricStyle };
+  d.titles = (d.titles ?? []).map((t) => ({ ...t, style: { ...defaultTitleStyle(t.kind), ...t.style } }));
+  d.clips.forEach((c) => {
+    c.lead ??= 0; c.speed ??= 1; c.zoom ??= 1; c.panX ??= 0.5; c.panY ??= 0.5; c.darkness ??= 0;
+    c.effect = { ...defaultEffect(), ...c.effect };
+  });
+  d.lyrics.forEach((l) => { l.words ??= null; });
+  return d;
+}
 
 export const defaultBranding = (): Branding => ({
   channelName: '', showChannel: true, logoPath: '', showLogo: true, corner: 'br', size: 7, opacity: 0.85,
@@ -178,7 +218,7 @@ export const newProject = (): Project => ({
     intro: { enabled: false, title: '', subtitle: '', duration: 4 },
     outro: { enabled: false, title: 'Thanks for watching', subtitle: '', duration: 5 },
   },
-  shorts: [], customFonts: [],
+  shorts: [], titles: [], customFonts: [],
 });
 
 export const uid = (): string =>

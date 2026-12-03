@@ -2,9 +2,11 @@ import { Injectable, computed, signal } from '@angular/core';
 import { Api } from './tauri';
 import { dirname, join, relative, resolve } from './pathutil';
 import {
-  Branding, Clip, Lyric, MediaItem, Project, Selection, Short, Track, defaultBranding, defaultEffect, newProject, uid,
+  Branding, Clip, Lyric, MediaItem, Project, Selection, Short, Title, Track, defaultBranding, defaultEffect, defaultTitleStyle,
+  migrateProject, newProject, uid,
 } from './models';
-import { effEnd, makeLyrics, timed } from './lyrics';
+import { effEnd, joinRows, makeLyrics, timed } from './lyrics';
+import { wordsOf } from './overlay';
 
 const MIN_LEN = 0.05;
 
@@ -25,6 +27,8 @@ export class Store {
   readonly branding = signal<Branding>(this.loadBranding());
   readonly busy = signal('');
   readonly peaks = new Map<string, Uint8Array>();
+  /** Set when a title is added, so the player can jump to where it is fully shown. */
+  readonly showTitle = signal<string | null>(null);
 
   private past: string[] = [];
   private future: string[] = [];
@@ -39,6 +43,7 @@ export class Store {
     let m = 0;
     for (const c of d.clips) m = Math.max(m, c.start + c.length);
     for (const l of d.lyrics) m = Math.max(m, (l.end ?? l.start ?? 0));
+    for (const t of d.titles) m = Math.max(m, t.end);
     return Math.max(10, m);
   });
   readonly title = computed(() => this.doc().name + (this.dirty() ? ' •' : ''));
@@ -50,6 +55,7 @@ export class Store {
   selectedClip = computed(() => { const s = this.selection(); return s?.type === 'clip' ? this.clip(s.id) : undefined; });
   selectedLyric = computed(() => { const s = this.selection(); return s?.type === 'lyric' ? this.doc().lyrics.find((l) => l.id === s.id) : undefined; });
   selectedShort = computed(() => { const s = this.selection(); return s?.type === 'short' ? this.doc().shorts.find((x) => x.id === s.id) : undefined; });
+  selectedTitle = computed(() => { const s = this.selection(); return s?.type === 'title' ? this.doc().titles.find((x) => x.id === s.id) : undefined; });
   /** Number of video tracks below this one (0 = bottom). */
   layerOf(trackId: string): number {
     const vt = this.doc().tracks.filter((t) => t.kind === 'video');
@@ -118,7 +124,8 @@ export class Store {
     const s = this.selection();
     if (s) {
       const d = this.doc();
-      const ok = s.type === 'clip' ? d.clips.some((c) => c.id === s.id) : s.type === 'lyric' ? d.lyrics.some((l) => l.id === s.id) : d.shorts.some((x) => x.id === s.id);
+      const ok = s.type === 'clip' ? d.clips.some((c) => c.id === s.id) : s.type === 'lyric' ? d.lyrics.some((l) => l.id === s.id)
+        : s.type === 'title' ? d.titles.some((x) => x.id === s.id) : d.shorts.some((x) => x.id === s.id);
       if (!ok) this.selection.set(null);
     }
     this.lastKey = '';
@@ -213,6 +220,7 @@ export class Store {
     const clip: Clip = {
       id: uid(), mediaId, track: tr.id, start: Math.max(0, start), inPoint: 0, region: len, lead: 0, length: len, loop: false,
       audioOn: m.kind === 'audio', volume: 1, fadeIn: 0, fadeOut: 0, transitionIn: null, transitionOut: null, effect: defaultEffect(), fit: 'cover',
+      speed: 1, zoom: 1, panX: 0.5, panY: 0.5, darkness: 0,
     };
     this.update((d) => { d.clips.push(clip); });
     this.selection.set({ type: 'clip', id: clip.id });
@@ -236,13 +244,14 @@ export class Store {
       if (!c || !m) return;
       const end = c.start + c.length;
       let s = Math.max(0, Math.min(newStart, end - MIN_LEN));
-      if (m.kind !== 'image') s = Math.max(s, c.start - c.inPoint); // cannot reveal media before 0
+      const sp = m.kind === 'image' ? 1 : c.speed || 1;
+      if (m.kind !== 'image') s = Math.max(s, c.start - c.inPoint / sp); // cannot reveal media before 0
       const delta = s - c.start;
       c.start = s;
       c.length = end - s;
-      if (m.kind !== 'image') { c.inPoint += delta; c.region = Math.max(MIN_LEN, c.region - delta); if (c.loop) c.lead = 0; }
+      if (m.kind !== 'image') { c.inPoint += delta * sp; c.region = Math.max(MIN_LEN, c.region - delta * sp); if (c.loop) c.lead = 0; }
       else c.region = c.length;
-      if (!c.loop && m.kind !== 'image') c.region = c.length;
+      if (!c.loop && m.kind !== 'image') c.region = c.length * sp;
     });
   }
   trimRight(id: string, newEnd: number) {
@@ -253,8 +262,9 @@ export class Store {
       let len = Math.max(MIN_LEN, newEnd - c.start);
       if (m.kind === 'image') { c.length = len; c.region = len; return; }
       if (c.loop) { c.length = len; return; }
-      len = Math.min(len, Math.max(MIN_LEN, m.duration - c.inPoint));
-      c.length = len; c.region = len;
+      const sp = c.speed || 1;
+      len = Math.min(len, Math.max(MIN_LEN, (m.duration - c.inPoint) / sp));
+      c.length = len; c.region = len * sp;
     });
   }
   setLoop(id: string, on: boolean) {
@@ -263,7 +273,7 @@ export class Store {
       const m = c && d.media.find((x) => x.id === c.mediaId);
       if (!c || !m || m.kind === 'image') return;
       c.loop = on;
-      if (!on) { c.length = Math.min(c.length, c.region); c.region = c.length; c.lead = 0; }
+      if (!on) { c.length = Math.min(c.length, c.region / (c.speed || 1)); c.region = c.length * (c.speed || 1); c.lead = 0; }
     });
   }
   /** Extend a looped clip so it fills up to `end`. */
@@ -286,12 +296,13 @@ export class Store {
       second.start = t;
       second.length = a.length - cut;
       second.transitionIn = null; second.fadeIn = 0;
+      const sp = a.speed || 1;
       if (a.loop) {
-        second.lead = (a.lead + cut) % a.region;
+        second.lead = (a.lead + cut * sp) % a.region;
       } else {
-        second.inPoint = a.inPoint + cut;
-        second.region = second.length;
-        a.region = cut;
+        second.inPoint = a.inPoint + cut * sp;
+        second.region = second.length * sp;
+        a.region = cut * sp;
       }
       a.length = cut;
       a.transitionOut = null; a.fadeOut = 0;
@@ -318,6 +329,33 @@ export class Store {
     this.update((d) => { d.clips.push(n); });
     this.selection.set({ type: 'clip', id: n.id });
   }
+  /** Change playback speed. A normal clip keeps the same part of the file, so its length changes. */
+  setSpeed(id: string, speed: number) {
+    this.update((d) => {
+      const c = d.clips.find((x) => x.id === id);
+      const m = c && d.media.find((x) => x.id === c.mediaId);
+      if (!c || !m || m.kind === 'image') return;
+      c.speed = Math.min(4, Math.max(0.25, +speed.toFixed(2)));
+      if (!c.loop) c.length = Math.max(MIN_LEN, c.region / c.speed);
+    }, 'speed' + id);
+  }
+  /** Use only part of the source file (seconds in the file). */
+  setPart(id: string, from: number, to: number) {
+    this.update((d) => {
+      const c = d.clips.find((x) => x.id === id);
+      const m = c && d.media.find((x) => x.id === c.mediaId);
+      if (!c || !m || m.kind === 'image') return;
+      const a = Math.max(0, Math.min(from, m.duration - MIN_LEN)), b = Math.min(m.duration, Math.max(to, a + MIN_LEN));
+      c.inPoint = a; c.region = b - a; c.lead = 0;
+      if (!c.loop) c.length = c.region / (c.speed || 1);
+    });
+  }
+  /** Seconds into the source file shown at timeline time t. */
+  sourceTimeAt(c: Clip, t: number): number {
+    const local = Math.max(0, Math.min(c.length, t - c.start)) * (c.speed || 1);
+    return c.loop && c.region > 0 ? c.inPoint + ((local + c.lead) % c.region) : c.inPoint + local;
+  }
+
   /** Close gaps so clips on a track play back to back, keeping their order. */
   rippleTrack(trackId: string) {
     this.update((d) => {
@@ -351,7 +389,7 @@ export class Store {
   setLyricsFromText(main: string[], sub: string[]) { this.update((d) => { d.lyrics = makeLyrics(main, sub); }); this.selection.set(null); }
   setLyricsRaw(list: Lyric[]) { this.update((d) => { d.lyrics = list; }); this.selection.set(null); }
   addLyric(text = '', at?: number) {
-    const l: Lyric = { id: uid(), text, sub: '', start: at ?? null, end: null, y: null, size: null, color: null };
+    const l: Lyric = { id: uid(), text, sub: '', start: at ?? null, end: null, y: null, size: null, color: null, words: null };
     this.update((d) => { d.lyrics.push(l); });
     return l.id;
   }
@@ -380,13 +418,85 @@ export class Store {
     this.updateLyric(cur.id, { end: +t.toFixed(2) });
     return cur.id;
   }
+  /** Tap sync: the next untimed word of the line on screen gets the current time. */
+  tapWord(t: number): { id: string; done: boolean } | null {
+    const cur = timed(this.doc().lyrics).filter((l) => l.start! <= t && t < this.lyricEnd(l)).pop();
+    if (!cur || !cur.text.trim()) return null;
+    const n = wordsOf(cur.text).length;
+    const w = (cur.words ?? []).slice(0, n);
+    while (w.length < n) w.push(null);
+    const i = w.findIndex((v) => v == null);
+    if (i < 0) return { id: cur.id, done: true };
+    w[i] = +t.toFixed(2);
+    this.updateLyric(cur.id, { words: w });
+    return { id: cur.id, done: false };
+  }
+  /** Join every two rows into two-line rows: 1+2, 3+4, ... */
+  pairLines() {
+    this.update((d) => {
+      const out: Lyric[] = [];
+      for (let i = 0; i < d.lyrics.length; i += 2) out.push(d.lyrics[i + 1] ? joinRows(d.lyrics[i], d.lyrics[i + 1]) : d.lyrics[i]);
+      d.lyrics = out;
+    });
+  }
+  joinWithNext(id: string) {
+    this.update((d) => {
+      const i = d.lyrics.findIndex((l) => l.id === id);
+      if (i < 0 || i >= d.lyrics.length - 1) return;
+      d.lyrics.splice(i, 2, joinRows(d.lyrics[i], d.lyrics[i + 1]));
+    });
+  }
+  /** Makes a two-line row (with |) into two rows. */
+  splitRow(id: string) {
+    this.update((d) => {
+      const i = d.lyrics.findIndex((l) => l.id === id);
+      const l = d.lyrics[i];
+      if (!l || !l.text.includes('|')) return;
+      const [a, ...b] = l.text.split('|');
+      const [sa, ...sb] = l.sub.split('|');
+      const second: Lyric = { ...l, id: uid(), text: b.join(' ').trim(), sub: sb.join(' ').trim(), start: null, words: null };
+      l.text = a.trim(); l.sub = (sa ?? '').trim(); second.end = l.end; l.end = null; l.words = null;
+      d.lyrics.splice(i + 1, 0, second);
+    });
+  }
+  insertLyricAfter(id: string): string {
+    const l: Lyric = { id: uid(), text: '', sub: '', start: null, end: null, y: null, size: null, color: null, words: null };
+    this.update((d) => { const i = d.lyrics.findIndex((x) => x.id === id); d.lyrics.splice(i + 1, 0, l); });
+    return l.id;
+  }
+
+  /* ---------------------------------- titles ---------------------------------- */
+  addTitle(kind: 'text' | 'sticker', text: string, at?: number): string {
+    const s = at ?? this.time();
+    const t: Title = { id: uid(), kind, text, start: +s.toFixed(2), end: +(s + 4).toFixed(2), style: defaultTitleStyle(kind) };
+    this.update((d) => { d.titles.push(t); });
+    this.selection.set({ type: 'title', id: t.id });
+    this.showTitle.set(t.id);
+    return t.id;
+  }
+  updateTitle(id: string, patch: Partial<Title>, key = '') {
+    this.update((d) => { const t = d.titles.find((x) => x.id === id); if (t) Object.assign(t, patch); }, key ? key + id : '');
+  }
+  setTitleStyle(id: string, patch: Partial<Title['style']>) {
+    this.update((d) => { const t = d.titles.find((x) => x.id === id); if (t) Object.assign(t.style, patch); }, 'tst' + id + Object.keys(patch).join());
+  }
+  removeTitle(id: string) { this.update((d) => { d.titles = d.titles.filter((t) => t.id !== id); }); if (this.selection()?.id === id) this.selection.set(null); }
+  duplicateTitle(id: string) {
+    const t = this.doc().titles.find((x) => x.id === id);
+    if (!t) return;
+    const n: Title = { ...structuredClone(t), id: uid(), start: t.end, end: t.end + (t.end - t.start) };
+    this.update((d) => { d.titles.push(n); });
+    this.selection.set({ type: 'title', id: n.id });
+  }
+
   shiftLyrics(dt: number) {
     this.update((d) => d.lyrics.forEach((l) => {
       if (l.start != null) l.start = Math.max(0, +(l.start + dt).toFixed(2));
       if (l.end != null) l.end = Math.max(0, +(l.end + dt).toFixed(2));
+      if (l.words) l.words = l.words.map((w) => (w == null ? null : Math.max(0, +(w + dt).toFixed(2))));
     }));
   }
-  clearLyricTimes() { this.update((d) => d.lyrics.forEach((l) => { l.start = null; l.end = null; })); }
+  clearLyricTimes() { this.update((d) => d.lyrics.forEach((l) => { l.start = null; l.end = null; l.words = null; })); }
   /** Optional helper: spread untimed lines evenly between two timed ones. */
   spreadEvenly() {
     const ls = this.doc().lyrics;
@@ -442,10 +552,8 @@ export class Store {
   }
   async load(json: string, path: string) {
     const raw = JSON.parse(json);
-    const d: Project = { ...newProject(), ...raw };
-    d.lyricStyle = { ...newProject().lyricStyle, ...raw.lyricStyle };
+    const d: Project = migrateProject({ ...newProject(), ...raw });
     d.cards = { ...newProject().cards, ...raw.cards };
-    d.clips.forEach((c) => { if (c.lead == null) c.lead = 0; });
     const dir = path ? dirname(path) : '';
     const exists = await Api.filesExist(d.media.map((m) => m.path));
     const alt = d.media.map((m) => (dir && m.relPath ? resolve(dir, m.relPath) : ''));

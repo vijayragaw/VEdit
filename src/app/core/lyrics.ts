@@ -1,4 +1,4 @@
-import { Lyric, uid } from './models';
+import { Lyric, Title, uid } from './models';
 
 /** Lyrics that have a start time, in time order. */
 export const timed = (ls: Lyric[]) => ls.filter((l) => l.start != null).sort((a, b) => a.start! - b.start!);
@@ -26,7 +26,7 @@ export function lyricsFromTagText(text: string, tamilOnly: boolean): string[] {
 }
 
 export function makeLyrics(main: string[], sub: string[]): Lyric[] {
-  return main.map((text, i) => ({ id: uid(), text, sub: sub[i] ?? '', start: null, end: null, y: null, size: null, color: null }));
+  return main.map((text, i) => ({ id: uid(), text, sub: sub[i] ?? '', start: null, end: null, y: null, size: null, color: null, words: null }));
 }
 
 const pad = (n: number, w = 2) => String(Math.floor(n)).padStart(w, '0');
@@ -38,7 +38,7 @@ export function srtTime(t: number): string {
 export function toSrt(ls: Lyric[], total: number, includeSub: boolean): string {
   return (
     timed(ls)
-      .map((l, i) => `${i + 1}\n${srtTime(l.start!)} --> ${srtTime(effEnd(ls, l, total))}\n${l.text}${includeSub && l.sub ? '\n' + l.sub : ''}\n`)
+      .map((l, i) => `${i + 1}\n${srtTime(l.start!)} --> ${srtTime(effEnd(ls, l, total))}\n${l.text.split('|').map((x) => x.trim()).join('\n')}${includeSub && l.sub ? '\n' + l.sub : ''}\n`)
       .join('\n')
   );
 }
@@ -58,7 +58,42 @@ export function parseSrt(text: string): Lyric[] {
     const start = parseTs(a), end = parseTs(b);
     const body = lines.slice(ti + 1);
     if (start == null || !body.length) continue;
-    out.push({ id: uid(), text: body[0], sub: body.slice(1).join(' '), start, end, y: null, size: null, color: null });
+    out.push({ id: uid(), text: body[0], sub: body.slice(1).join(' '), start, end, y: null, size: null, color: null, words: null });
   }
   return out;
+}
+
+/** A title drawn with the lyric renderer. */
+export const titleAsLyric = (t: Title): Lyric => ({ id: t.id, text: t.text, sub: '', start: t.start, end: t.end, y: null, size: null, color: null, words: null });
+
+/** Joins rows i and i+1 into one two-line row (the | marks the break). */
+export function joinRows(a: Lyric, b: Lyric): Lyric {
+  const clean = (s: string) => s.replace(/\s*\|\s*/g, ' ').trim();
+  return { ...a, text: clean(a.text) + ' | ' + clean(b.text), sub: [a.sub, b.sub].filter((x) => x.trim()).map(clean).join(' | '), end: b.end ?? a.end, words: null };
+}
+
+/** LRC lyrics ("[01:23.45] line"). Returns null when the text has no LRC times. */
+export function parseLrc(text: string): Lyric[] | null {
+  const out: { t: number; s: string }[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const tags = [...raw.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
+    if (!tags.length) continue;
+    const s = raw.replace(/\[[^\]]*\]/g, '').trim();
+    for (const m of tags) out.push({ t: +m[1] * 60 + parseFloat(m[2].replace(':', '.')), s });
+  }
+  if (out.length < 2) return null;
+  out.sort((a, b) => a.t - b.t);
+  const ls: Lyric[] = [];
+  out.forEach((x, i) => {
+    if (!x.s || /^[\[(].*[\])]$/.test(x.s)) return;
+    const next = out[i + 1];
+    ls.push({ id: uid(), text: x.s, sub: '', start: +x.t.toFixed(2), end: next && !next.s ? +next.t.toFixed(2) : null, y: null, size: null, color: null, words: null });
+  });
+  return ls;
+}
+
+/** Timed lines from an ID3 SYLT frame. */
+export function lyricsFromSync(sync: { t: number; s: string }[]): Lyric[] {
+  return sync.filter((x) => x.s && !/^[\[(].*[\])]$/.test(x.s))
+    .map((x) => ({ id: uid(), text: x.s, sub: '', start: +x.t.toFixed(2), end: null, y: null, size: null, color: null, words: null }));
 }

@@ -1,24 +1,24 @@
 <header class="top">
-  <div class="brand"><span class="logo">▶</span><b>V Edit</b><span class="mute"> — Video Studio</span></div>
+  <div class="brand"><span class="logo"><ve-icon name="play" [size]="12" [fill]="true" /></span><b>V Edit</b></div>
   <div class="grp">
-    <button class="ghost" (click)="newProject()" title="New project (Ctrl+N)">New</button>
-    <button class="ghost" (click)="open()" title="Open project (Ctrl+O)">Open</button>
-    <button class="ghost" (click)="store.save()" title="Save (Ctrl+S)">Save</button>
-    <button class="ghost" (click)="store.save(true)" title="Save as (Ctrl+Shift+S)">Save as…</button>
+    <button class="ib" (click)="newProject()" title="New project (Ctrl+N)" aria-label="New project"><ve-icon name="new" /></button>
+    <button class="ib" (click)="open()" title="Open project (Ctrl+O)" aria-label="Open project"><ve-icon name="open" /></button>
+    <button class="ib" (click)="store.save()" title="Save (Ctrl+S) · Save as: Ctrl+Shift+S" aria-label="Save"><ve-icon name="save" /></button>
   </div>
   <div class="grp">
-    <button class="ghost" [disabled]="!store.canUndo()" (click)="store.undo()" title="Undo (Ctrl+Z)">↶ Undo</button>
-    <button class="ghost" [disabled]="!store.canRedo()" (click)="store.redo()" title="Redo (Ctrl+Y)">↷ Redo</button>
+    <button class="ib" [disabled]="!store.canUndo()" (click)="store.undo()" title="Undo (Ctrl+Z)" aria-label="Undo"><ve-icon name="undo" /></button>
+    <button class="ib" [disabled]="!store.canRedo()" (click)="store.redo()" title="Redo (Ctrl+Y)" aria-label="Redo"><ve-icon name="redo" /></button>
   </div>
-  <button class="ghost" (click)="importMedia()" title="Import media (Ctrl+I)">＋ Import</button>
+  <button class="ghost imp" (click)="importMedia()" title="Import media (Ctrl+I)"><ve-icon name="plus" [size]="14" /> Import</button>
   <span class="sp"></span>
   <input class="pname" [value]="store.doc().name" (change)="rename($any($event.target).value)" aria-label="Project name" />
-  <span class="mute small">{{ store.dirty() ? 'Unsaved changes' : (store.path() ? 'Saved' : '') }}</span>
+  <span class="mute small saved">{{ store.dirty() ? 'Unsaved' : (store.path() ? 'Saved' : '') }}</span>
   <span class="sp"></span>
-  @if (renderingNow()) { <span class="chip act">Rendering…</span> }
-  <button class="pri" (click)="rightTab.set('export')">Export…</button>
+  @if (renderingNow()) { <button class="chip act" (click)="exportOpen.set(true)">Rendering… {{ progress() }}</button> }
+  <button class="pri exp" (click)="exportOpen.set(true)" title="Export (Ctrl+E)"><ve-icon name="export" [size]="15" /> Export</button>
 </header>
 
+<div class="bn">
 @if (recovery()) {
   <div class="banner">
     <span><b>V Edit did not close properly last time.</b> Your work was autosaved.</span>
@@ -26,34 +26,32 @@
     <button class="sm" (click)="discardRecovery()">Start fresh</button>
   </div>
 }
+</div>
 
-<main class="work" [style.grid-template-rows]="'minmax(0,1fr) 6px ' + tlHeight() + 'px'">
+<main class="work" [style.grid-template-rows]="'minmax(0,1fr) 5px ' + tlHeight() + 'px'">
+  <nav class="rail" role="tablist" aria-label="Tools">
+    @for (t of leftTabs; track t.id) {
+      <button role="tab" [class.on]="leftTab() === t.id" [attr.aria-selected]="leftTab() === t.id" (click)="leftTab.set(t.id)" [title]="t.label + ' (' + t.key + ')'">
+        <ve-icon [name]="t.icon" [size]="20" /><span>{{ t.label }}</span>
+      </button>
+    }
+  </nav>
   <section class="pn left">
-    <nav class="tabs" role="tablist">
-      @for (t of leftTabs; track t.id) { <button role="tab" [class.on]="leftTab() === t.id" [attr.aria-selected]="leftTab() === t.id" (click)="leftTab.set(t.id)">{{ t.label }}</button> }
-    </nav>
+    <div class="phead">{{ tabLabel() }}</div>
     <div class="pbody">
       @switch (leftTab()) {
         @case ('media') { <ve-library /> }
         @case ('lyrics') { <ve-lyrics /> }
+        @case ('text') { <ve-text-gallery /> }
+        @case ('stickers') { <ve-sticker-gallery /> }
+        @case ('filters') { <ve-filter-gallery /> }
+        @case ('transitions') { <ve-transition-gallery /> }
         @case ('shorts') { <ve-shorts /> }
       }
     </div>
   </section>
   <section class="center"><ve-preview /></section>
-  <section class="pn right">
-    <nav class="tabs" role="tablist">
-      @for (t of rightTabs; track t.id) { <button role="tab" [class.on]="rightTab() === t.id" [attr.aria-selected]="rightTab() === t.id" (click)="rightTab.set(t.id)">{{ t.label }}</button> }
-    </nav>
-    <div class="pbody scroll">
-      @switch (rightTab()) {
-        @case ('clip') { <ve-clip-inspector /> }
-        @case ('audio') { <ve-audio-inspector /> }
-        @case ('text') { <ve-text-inspector /> }
-        @case ('export') { <ve-export /> }
-      }
-    </div>
-  </section>
+  <section class="pn right"><ve-inspector /></section>
   <div class="split" (pointerdown)="startResize($event)" role="separator" aria-orientation="horizontal" title="Drag to resize the timeline"></div>
   <section class="tl"><ve-timeline /></section>
 </main>
@@ -61,8 +59,19 @@
 <footer class="status">
   <span>{{ store.busy() || 'Ready' }}</span>
   <span class="sp"></span>
+  <span class="keys"><kbd>Space</kbd> play <kbd>S</kbd> split <kbd>T</kbd> add text <kbd>Ctrl+Z</kbd> undo <kbd>Ctrl+E</kbd> export</span>
   <span class="mute">Everything runs on this computer. Nothing is uploaded.</span>
 </footer>
+
+@if (exportOpen()) {
+  <div class="modal" (pointerdown)="$event.target === $event.currentTarget && exportOpen.set(false)">
+    <div class="dlg" role="dialog" aria-modal="true" aria-label="Export">
+      <div class="dh"><ve-icon name="export" [size]="16" /><b>Export</b><span class="sp"></span>
+        <button class="ib" (click)="exportOpen.set(false)" aria-label="Close" title="Close (Esc)"><ve-icon name="close" /></button></div>
+      <div class="db"><ve-export /></div>
+    </div>
+  </div>
+}
 
 @if (store.toast(); as t) { <div class="toast" [class.err]="t.kind === 'error'" role="status">{{ t.text }}</div> }
 @if (dropping()) { <div class="drop">Drop files to import</div> }

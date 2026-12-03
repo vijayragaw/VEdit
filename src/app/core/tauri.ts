@@ -248,8 +248,8 @@ export const Api = {
     return (await dSave({ defaultPath: name + '.' + ext, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })) || '';
   },
   async pickLyricsFile(): Promise<{ name: string; text: string } | null> {
-    if (!isTauri()) { const f = await pickBrowserFiles('.srt,.txt', false); return f[0] ? { name: f[0].name, text: await f[0].text() } : null; }
-    const r = (await dOpen({ multiple: false, filters: [{ name: 'Subtitles / text', extensions: ['srt', 'txt'] }] })) as string | null;
+    if (!isTauri()) { const f = await pickBrowserFiles('.srt,.lrc,.txt', false); return f[0] ? { name: f[0].name, text: await f[0].text() } : null; }
+    const r = (await dOpen({ multiple: false, filters: [{ name: 'Subtitles / lyrics / text', extensions: ['srt', 'lrc', 'txt'] }] })) as string | null;
     if (!r) return null;
     const url = convertFileSrc(r);
     return { name: r.split(/[\\/]/).pop() || r, text: await (await fetch(url)).text() };

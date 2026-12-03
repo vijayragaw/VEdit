@@ -15,21 +15,26 @@ A Windows `.exe` must be built on Windows.
 Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 
 ## Features
-- Media library (video/image/audio), preview, multitrack timeline, zoom, snap, undo/redo
-- Trim, split (S), delete, loop (L, "Loop to end"), duplicate (Ctrl+D), drag/rearrange
-- Fade / dissolve / slide transitions, basic effects
-- Audio: MP3/WAV, multiple tracks, waveforms, volume, fade in/out; video audio muted by default, per-clip enable
-- Lyrics: tap-to-sync start and end (Enter / E while playing), edit times, import from song tags, SRT import/export, Tamil fonts (bundled), your own font file, bold/italic/spacing, size/colour/position, text animations
+- CapCut-style layout: tool rail (Media, Lyrics, Text, Stickers, Filters, Transitions, Shorts), player, settings panel with tabs, Export dialog (Ctrl+E)
+- Media library (video/image/audio), multitrack timeline, zoom, snap, undo/redo
+- Trim, split (S), delete, repeat a part (L), duplicate (Ctrl+D), drag/rearrange
+- Per clip: speed 0.25×–4× (sound keeps pitch), Fill / Whole / Blurred sides, zoom, move, darkness, use part of the file (Start here / End here)
+- Filters gallery (13 looks), Adjust (brightness, contrast, saturation, hue, blur, B&W, sepia, vignette), transitions gallery (fade, flash, dissolve, slides)
+- Text and stickers on the video (Text row on the timeline), 12 text styles, drag them on the player
+- Audio: MP3/WAV, multiple tracks, waveforms, volume, fade in/out; video sound muted by default
+- Lyrics: tap start / end / word (Enter, E, W), Karaoke (sung word colour and glow), word by word, two-line rows (| or Pair lines / Join / Split), import from song tags (text, LRC or timed SYLT), SRT and LRC import, SRT export
+- Lyric animations: fade, slide, zoom in/out, blur, bounce, word by word (rising); exits: fade, slide, shrink, blur. The export uses the same drawing code as the player.
+- 61 bundled fonts (16 Tamil), searchable font picker with Tamil preview and Favourites, your own font files
 - Intro/outro cards, saved channel branding (name/logo/copyright)
 - Shorts: multiple 9:16 shorts from one song, each with its own background
-- Export MP4 720p/1080p/4K, 30/60 fps, wide or 9:16, 20-second test export, thumbnail, SRT, render queue with progress/cancel, output folder choice, clear errors, GPU encoder with CPU fallback
+- Export MP4 720p/1080p/4K, 30/60 fps, wide or 9:16, 20-second test export, thumbnail, SRT, render queue, GPU encoder with CPU fallback
 - Projects `.vedit`, autosave every 2 s, crash recovery, media relinking
 
 ## Shortcuts
-Space play/pause · S split · L loop · Delete remove · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Enter/E tap lyric start/end · ←/→ seek (Shift = 5 s)
+Space play/pause · S split · L repeat · T add text · Delete remove · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s)
 
 ## Known limits
-- Tested: UI flows in a browser harness; render pipeline against real FFmpeg (Linux). Not yet run: the Tauri window and installer on Windows — please test and report.
-- Text zoom/blur animations are not included (preview/export parity).
+- Tested: UI in a browser harness; render pipeline against real FFmpeg (Linux). Not yet run: the Tauri window and installer on Windows.
+- Animated text is exported as short PNG frame lists, so long Karaoke songs take a little longer to prepare.
 - Preview volume capped at 100%. Preview of some codecs may use an auto-made proxy.
 - 4K depends on your hardware; export time depends on your PC.

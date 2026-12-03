@@ -1,0 +1,68 @@
+<header class="top">
+  <div class="brand"><span class="logo">▶</span><b>V Edit</b><span class="mute"> — Video Studio</span></div>
+  <div class="grp">
+    <button class="ghost" (click)="newProject()" title="New project (Ctrl+N)">New</button>
+    <button class="ghost" (click)="open()" title="Open project (Ctrl+O)">Open</button>
+    <button class="ghost" (click)="store.save()" title="Save (Ctrl+S)">Save</button>
+    <button class="ghost" (click)="store.save(true)" title="Save as (Ctrl+Shift+S)">Save as…</button>
+  </div>
+  <div class="grp">
+    <button class="ghost" [disabled]="!store.canUndo()" (click)="store.undo()" title="Undo (Ctrl+Z)">↶ Undo</button>
+    <button class="ghost" [disabled]="!store.canRedo()" (click)="store.redo()" title="Redo (Ctrl+Y)">↷ Redo</button>
+  </div>
+  <button class="ghost" (click)="importMedia()" title="Import media (Ctrl+I)">＋ Import</button>
+  <span class="sp"></span>
+  <input class="pname" [value]="store.doc().name" (change)="rename($any($event.target).value)" aria-label="Project name" />
+  <span class="mute small">{{ store.dirty() ? 'Unsaved changes' : (store.path() ? 'Saved' : '') }}</span>
+  <span class="sp"></span>
+  @if (renderingNow()) { <span class="chip act">Rendering…</span> }
+  <button class="pri" (click)="rightTab.set('export')">Export…</button>
+</header>
+
+@if (recovery()) {
+  <div class="banner">
+    <span><b>V Edit did not close properly last time.</b> Your work was autosaved.</span>
+    <button class="pri sm" (click)="recover()">Recover my work</button>
+    <button class="sm" (click)="discardRecovery()">Start fresh</button>
+  </div>
+}
+
+<main class="work" [style.grid-template-rows]="'minmax(0,1fr) 6px ' + tlHeight() + 'px'">
+  <section class="pn left">
+    <nav class="tabs" role="tablist">
+      @for (t of leftTabs; track t.id) { <button role="tab" [class.on]="leftTab() === t.id" [attr.aria-selected]="leftTab() === t.id" (click)="leftTab.set(t.id)">{{ t.label }}</button> }
+    </nav>
+    <div class="pbody">
+      @switch (leftTab()) {
+        @case ('media') { <ve-library /> }
+        @case ('lyrics') { <ve-lyrics /> }
+        @case ('shorts') { <ve-shorts /> }
+      }
+    </div>
+  </section>
+  <section class="center"><ve-preview /></section>
+  <section class="pn right">
+    <nav class="tabs" role="tablist">
+      @for (t of rightTabs; track t.id) { <button role="tab" [class.on]="rightTab() === t.id" [attr.aria-selected]="rightTab() === t.id" (click)="rightTab.set(t.id)">{{ t.label }}</button> }
+    </nav>
+    <div class="pbody scroll">
+      @switch (rightTab()) {
+        @case ('clip') { <ve-clip-inspector /> }
+        @case ('audio') { <ve-audio-inspector /> }
+        @case ('text') { <ve-text-inspector /> }
+        @case ('export') { <ve-export /> }
+      }
+    </div>
+  </section>
+  <div class="split" (pointerdown)="startResize($event)" role="separator" aria-orientation="horizontal" title="Drag to resize the timeline"></div>
+  <section class="tl"><ve-timeline /></section>
+</main>
+
+<footer class="status">
+  <span>{{ store.busy() || 'Ready' }}</span>
+  <span class="sp"></span>
+  <span class="mute">Everything runs on this computer. Nothing is uploaded.</span>
+</footer>
+
+@if (store.toast(); as t) { <div class="toast" [class.err]="t.kind === 'error'" role="status">{{ t.text }}</div> }
+@if (dropping()) { <div class="drop">Drop files to import</div> }

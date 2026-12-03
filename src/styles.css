@@ -1,0 +1,98 @@
+@import '@fontsource/noto-sans-tamil/tamil-400.css';
+@import '@fontsource/noto-sans-tamil/tamil-700.css';
+@import '@fontsource/noto-sans-tamil/latin-400.css';
+@import '@fontsource/noto-sans-tamil/latin-700.css';
+@import '@fontsource/noto-serif-tamil/tamil-400.css';
+@import '@fontsource/noto-serif-tamil/tamil-700.css';
+@import '@fontsource/noto-serif-tamil/latin-400.css';
+@import '@fontsource/noto-serif-tamil/latin-700.css';
+@import '@fontsource/hind-madurai/tamil-400.css';
+@import '@fontsource/hind-madurai/tamil-700.css';
+@import '@fontsource/hind-madurai/latin-400.css';
+@import '@fontsource/hind-madurai/latin-700.css';
+@import '@fontsource/mukta-malar/tamil-400.css';
+@import '@fontsource/mukta-malar/tamil-700.css';
+@import '@fontsource/mukta-malar/latin-400.css';
+@import '@fontsource/mukta-malar/latin-700.css';
+@import '@fontsource/catamaran/tamil-400.css';
+@import '@fontsource/catamaran/tamil-700.css';
+@import '@fontsource/catamaran/latin-400.css';
+@import '@fontsource/catamaran/latin-700.css';
+@import '@fontsource/baloo-thambi-2/tamil-400.css';
+@import '@fontsource/baloo-thambi-2/tamil-700.css';
+@import '@fontsource/baloo-thambi-2/latin-400.css';
+@import '@fontsource/baloo-thambi-2/latin-700.css';
+@import '@fontsource/anek-tamil/tamil-400.css';
+@import '@fontsource/anek-tamil/tamil-700.css';
+@import '@fontsource/anek-tamil/latin-400.css';
+@import '@fontsource/anek-tamil/latin-700.css';
+@import '@fontsource/arima-madurai/tamil-400.css';
+@import '@fontsource/arima-madurai/tamil-700.css';
+@import '@fontsource/arima-madurai/latin-400.css';
+@import '@fontsource/arima-madurai/latin-700.css';
+@import '@fontsource/pavanam/tamil-400.css';
+@import '@fontsource/pavanam/latin-400.css';
+@import '@fontsource/kavivanar/tamil-400.css';
+@import '@fontsource/kavivanar/latin-400.css';
+@import '@fontsource/tiro-tamil/tamil-400.css';
+@import '@fontsource/tiro-tamil/latin-400.css';
+@import '@fontsource/meera-inimai/tamil-400.css';
+@import '@fontsource/meera-inimai/latin-400.css';
+@import '@fontsource/inter/latin-400.css';
+@import '@fontsource/inter/latin-700.css';
+@import '@fontsource/poppins/latin-400.css';
+@import '@fontsource/poppins/latin-700.css';
+@import '@fontsource/playfair-display/latin-400.css';
+@import '@fontsource/playfair-display/latin-700.css';
+@import '@fontsource/montserrat/latin-400.css';
+@import '@fontsource/montserrat/latin-700.css';
+
+:root{
+  --bg0:#0d0b14;--bg1:#14111f;--bg2:#1b1729;--bg3:#241f36;--bg4:#2e2845;
+  --line:#352d4d;--line2:#443a63;
+  --ink:#ece9f6;--ink2:#b3adc9;--mute:#7f78a0;
+  --ac:#8b5cf6;--ac2:#a78bfa;--ac3:#6d3fe0;--acbg:rgba(139,92,246,.16);
+  --ok:#34d399;--warn:#fbbf24;--err:#f87171;
+  --r:7px;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg0);color:var(--ink);
+  font:13px/1.4 "Inter","Noto Sans Tamil","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none}
+button,select,input,textarea{font:inherit;color:inherit}
+button{background:var(--bg3);border:1px solid var(--line);border-radius:var(--r);padding:5px 11px;cursor:pointer;transition:background .12s,border-color .12s}
+button:hover:not(:disabled){background:var(--bg4);border-color:var(--line2)}
+button:disabled{opacity:.4;cursor:default}
+button.pri{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
+button.pri:hover:not(:disabled){background:var(--ac3);border-color:var(--ac3)}
+button.ghost{background:transparent;border-color:transparent}
+button.ghost:hover:not(:disabled){background:var(--bg3)}
+button.on{background:var(--acbg);border-color:var(--ac);color:var(--ac2)}
+button.danger:hover:not(:disabled){background:#4a1d28;border-color:var(--err);color:var(--err)}
+button.sm{padding:2px 7px;font-size:12px}
+:focus-visible{outline:2px solid var(--ac2);outline-offset:1px}
+select,input[type=text],input[type=number],input:not([type]),textarea{background:var(--bg0);border:1px solid var(--line);border-radius:var(--r);padding:5px 8px;user-select:text;min-width:0}
+select{padding-right:4px}
+input[type=number]{width:74px}
+input[type=range]{accent-color:var(--ac);width:100%;height:18px;margin:0}
+input[type=color]{width:34px;height:26px;padding:1px;background:var(--bg0);border:1px solid var(--line);border-radius:6px}
+input[type=checkbox]{accent-color:var(--ac)}
+textarea{resize:vertical;width:100%}
+.mute{color:var(--mute)}.small{font-size:12px}
+.row{display:flex;gap:6px;align-items:center}
+.sp{flex:1}
+.field{display:grid;grid-template-columns:92px 1fr;gap:6px 8px;align-items:center;margin-bottom:8px}
+.field>label{color:var(--ink2);font-size:12px}
+.field .val{color:var(--mute);font-size:11px;text-align:right}
+.sec{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:14px 0 8px;padding-top:12px;border-top:1px solid var(--line)}
+.sec:first-child{margin-top:0;padding-top:0;border-top:0}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:99px;background:var(--bg3);font-size:11px}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#3b3358;border-radius:6px;border:2px solid var(--bg1)}
+::-webkit-scrollbar-thumb:hover{background:#4d4272}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:var(--bg1)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:3px;background:var(--bg4)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;margin-top:-4.5px;border-radius:50%;background:var(--ac2);border:2px solid var(--bg1)}
+input[type=range]:hover::-webkit-slider-thumb{background:#fff}

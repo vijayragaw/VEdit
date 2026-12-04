@@ -1,3 +1,4 @@
+import { Motion, Movable, NO_MOTION, applyMotion, hasMotion, motionAt } from './motion';
 /**
  * Draws lyrics, branding and title cards. The SAME code draws the live preview and the PNG images
  * that FFmpeg overlays during export, so the picture you check is the picture you get.
@@ -154,7 +155,10 @@ export function animWindows(ly: Lyric, st: LyricStyle, L: Layout, start: number,
   const out: [number, number][] = [];
   const { starts, enters } = segInfo(ly, st, L, start);
   if (wordTimed(st, ly)) {
-    for (const t of lineWordTimes(ly, L, starts, start, end)) out.push([t, t + (st.enter === 'karaoke' ? 0.12 : 0.22)]);
+    const wt = lineWordTimes(ly, L, starts, start, end);
+    // smooth karaoke: the fill moves the whole time a word is sung
+    if (st.enter === 'karaoke' && st.smooth) wt.forEach((t, i) => out.push([t, Math.min(end, wt[i + 1] ?? end, t + 3)]));
+    else for (const t of wt) out.push([t, t + (st.enter === 'karaoke' ? 0.12 : 0.22)]);
   }
   starts.forEach((s0, i) => {
     if (enters[i] !== 'none') out.push([s0, s0 + Math.max(0.05, st.enterDur)]);
@@ -168,6 +172,8 @@ export interface DrawOpts {
   originX?: number; // subtract from positions (for cropped PNGs)
   originY?: number;
   noAnim?: boolean; // draw the fully shown line (thumbnails in pickers)
+  /** keyframes / loop animation of a title, and the frame size it moves in */
+  mo?: Motion; W?: number; H?: number;
 }
 
 /**
@@ -184,6 +190,9 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
   const x = ex === 'none' || !isFinite(end) ? 0 : clamp((t - (end - dX)) / dX);
   const ox = o.originX ?? 0, oy = o.originY ?? 0;
   ctx.save();
+  if (o.mo && o.mo !== NO_MOTION) applyMotion(ctx, o.mo, L.xc - ox, L.yc - oy, o.W ?? 1920, o.H ?? 1080);
+  const A0 = ctx.globalAlpha;
+  if (A0 <= 0.003) { ctx.restore(); return; }
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
   ctx.lineJoin = 'round';
@@ -193,7 +202,7 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
     let a = en0 === 'none' || en0 === 'karaoke' ? 1 : ease(clamp((t - start) / dE));
     if (x > 0) a *= 1 - x;
     const b = L.bbox, r = fs * 0.25;
-    ctx.globalAlpha = clamp(a);
+    ctx.globalAlpha = clamp(a) * A0;
     ctx.fillStyle = st.box;
     ctx.beginPath();
     (ctx as any).roundRect ? (ctx as any).roundRect(b.x + fs * 0.25 - ox, b.y + fs * 0.25 - oy, b.w - fs * 0.5, b.h - fs * 0.5, r) : ctx.rect(b.x - ox, b.y - oy, b.w, b.h);
@@ -215,7 +224,7 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
     const q = en === 'none' ? 1 : clamp((t - s0) / dE), p = ease(q);
     const sn = Math.max(1, segN(s)), sf = L.segFirst[s] ?? 0;
     for (const w of l.words) {
-      let a = 1, dx = 0, dy = 0, sc = 1, bl = 0, sung = 0, clipLine = false;
+      let a = 1, dx = 0, dy = 0, sc = 1, bl = 0, sung = 0, sweep = 0, clipLine = false;
       const i = idx, li = i - sf;
       switch (en) {
         case 'fade': a = p; break;
@@ -236,6 +245,12 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
         }
         case 'karaoke': {
           if (l.sub || !WT) break;
+          if (st.smooth) {
+            // part of the word already sung, from its tap to the next word's tap
+            const t1 = Math.min(WT[i + 1] ?? end, WT[i] + 3, end);
+            sweep = clamp((t - WT[i]) / Math.max(0.05, t1 - WT[i]));
+            break;
+          }
           const v = clamp((t - WT[i]) / 0.12); a = 0.35 + 0.65 * v; sung = v; break;
         }
       }
@@ -252,7 +267,7 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
       }
       if (a <= 0.003) continue;
       ctx.save();
-      ctx.globalAlpha = clamp(a);
+      ctx.globalAlpha = clamp(a) * A0;
       ctx.filter = bl > 0.3 ? `blur(${bl}px)` : 'none';
       // scale around the centre of the text block
       ctx.translate(L.xc + dx - ox, L.yc + dy - oy);
@@ -272,6 +287,17 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
         if (st.glow > 0) { ctx.shadowColor = st.hiColor; ctx.shadowBlur = Math.max(ctx.shadowBlur, lfs * (st.glow / 100) * 0.5 * sung); }
       }
       ctx.fillText(w.w, px, py);
+      if (sweep > 0) {
+        // smooth karaoke: paint the sung part of the word in the sung colour
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(px - lfs * 0.1, py - lfs, (w.width + lfs * 0.1) * sweep + (sweep >= 1 ? lfs * 0.2 : 0), lfs * 2);
+        ctx.clip();
+        ctx.fillStyle = st.hiColor;
+        if (st.glow > 0) { ctx.shadowColor = st.hiColor; ctx.shadowBlur = Math.max(ctx.shadowBlur, lfs * (st.glow / 100) * 0.5); }
+        ctx.fillText(w.w, px, py);
+        ctx.restore();
+      }
       ctx.restore();
     }
   }
@@ -307,16 +333,23 @@ export interface FrameSeq { x: number; y: number; w: number; h: number; frames: 
  * Renders a line as a list of PNG frames with durations: one frame for every 1/fps step while it
  * animates, and a single frame for each still part. Identical neighbours are merged.
  */
-export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, start: number, end: number, fps: number): FrameSeq {
+export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, start: number, end: number, fps: number, mv?: Movable): FrameSeq {
   const probe = document.createElement('canvas').getContext('2d')!;
   const L = layoutLyric(probe, ly, st, W, H);
-  const band = lyricBand(L, W, H);
+  const moving = hasMotion(mv);
+  // text that moves can go anywhere, so its frames cover the whole picture
+  const band = moving ? { x: 0, y: 0, w: W, h: H } : lyricBand(L, W, H);
   const c = document.createElement('canvas');
   c.width = band.w; c.height = band.h;
   const g = c.getContext('2d')!;
   const ts = new Set<number>([start]);
   const step = 1 / Math.max(10, Math.min(60, fps));
   let budget = 900;
+  if (moving) {
+    // moving the whole time: a frame every step (coarser for very long texts)
+    const st2 = Math.max(step, (end - start) / 2400);
+    for (let t = start; t < end; t += st2) ts.add(+t.toFixed(4));
+  }
   for (const [a, b] of animWindows(ly, st, L, start, end)) {
     for (let t = Math.max(start, a); t < Math.min(end, b + step) && budget > 0; t += step, budget--) ts.add(+t.toFixed(4));
     if (b < end) ts.add(+Math.max(start, b).toFixed(4));
@@ -326,7 +359,7 @@ export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, sta
   for (let k = 0; k < times.length; k++) {
     const t = times[k], next = k + 1 < times.length ? times[k + 1] : end;
     g.clearRect(0, 0, band.w, band.h);
-    drawLyricAt(g, L, ly, st, t, start, end, { originX: band.x, originY: band.y });
+    drawLyricAt(g, L, ly, st, t, start, end, { originX: band.x, originY: band.y, mo: moving ? motionAt(mv, t - start, end - start) : undefined, W, H });
     const b64 = strip(c.toDataURL('image/png'));
     const last = frames[frames.length - 1];
     if (last && last.b64 === b64) last.dur += next - t;
@@ -336,13 +369,14 @@ export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, sta
 }
 
 /** One still PNG of a line at time t (thumbnails). */
-export function lyricPngAt(ly: Lyric, st: LyricStyle, W: number, H: number, t: number, start: number, end: number): Png {
+export function lyricPngAt(ly: Lyric, st: LyricStyle, W: number, H: number, t: number, start: number, end: number, mv?: Movable): Png {
   const probe = document.createElement('canvas').getContext('2d')!;
   const L = layoutLyric(probe, ly, st, W, H);
-  const band = lyricBand(L, W, H);
+  const moving = hasMotion(mv);
+  const band = moving ? { x: 0, y: 0, w: W, h: H } : lyricBand(L, W, H);
   const c = document.createElement('canvas');
   c.width = band.w; c.height = band.h;
-  drawLyricAt(c.getContext('2d')!, L, ly, st, t, start, end, { originX: band.x, originY: band.y });
+  drawLyricAt(c.getContext('2d')!, L, ly, st, t, start, end, { originX: band.x, originY: band.y, mo: moving ? motionAt(mv, t - start, end - start) : undefined, W, H });
   return { b64: strip(c.toDataURL('image/png')), ...band };
 }
 

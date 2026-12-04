@@ -27,3 +27,6 @@ export function resolve(fromDir: string, rel: string): string {
   const out = parts.join(sep);
   return fromDir.startsWith('/') ? '/' + out.replace(/^\/+/, '') : out;
 }
+
+/** Picture formats that can have see-through parts (kept see-through in the export). */
+export const isSeeThrough = (p: string): boolean => /\.(png|webp|gif|apng)$/i.test(p);

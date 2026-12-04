@@ -3,9 +3,11 @@ import { Api, FfStatus, JobView } from './tauri';
 import { Store } from './store';
 import { Clip, Short, uid } from './models';
 import { brandingPng, cardDimPng, cardItems, hasBranding, lyricFrames, lyricPngAt, ensureStyles } from './overlay';
-import { contentEnd, effectiveClips, layerOf } from './timeline-util';
+import { contentEnd, effectiveClips, layerOf, prevOf, transLen } from './timeline-util';
+import { leakLayer, shapePath, transDef } from './transitions';
+import { Movable } from './motion';
 import { effEnd, timed, titleAsLyric, toSrt } from './lyrics';
-import { dirname, join } from './pathutil';
+import { dirname, isSeeThrough, join } from './pathutil';
 import { Lyric, LyricStyle, projectStyles, trackOf } from './models';
 
 export interface ExportSettings {
@@ -90,7 +92,14 @@ export class Exporter {
       if (c.start >= o.end || c.start + c.length <= o.start) continue;
       if (m.missing) { missing.push(m.name); continue; }
       const tr = d.tracks.find((t) => t.id === c.track);
-      rclips.push(this.rclip(c, m.kind, m.path, m.hasAudio, !!tr?.muted, layerOf(d, c.track)));
+      const rc = this.rclip(c, m.kind, m.path, m.hasAudio, !!tr?.muted, layerOf(d, c.track), m.kind === 'video' ? m.duration : 0);
+      // shape and light-leak transitions need their moving mask / light drawn here
+      const def = transDef(c.transitionIn?.kind), a = prevOf(c, clips);
+      if (def?.frames && a && c.start >= o.start) {
+        this.prep.set('Preparing transitions');
+        rc.transitionIn = { ...c.transitionIn!, kind: def.id, frames: await this.transFrames(id, c.id, def.id, def.frames, transLen(c, a), s.fps) };
+      } else if (c.transitionIn) rc.transitionIn = { ...c.transitionIn, kind: def?.id ?? c.transitionIn.kind };
+      rclips.push(rc);
     }
     if (missing.length) throw new Error('These files are missing: ' + [...new Set(missing)].join(', ') + '. Relink them in the Media panel.');
     if (!rclips.length && !d.lyrics.some((l) => l.start != null) && !d.titles.length) throw new Error('Nothing to export yet. Add clips to the timeline first.');
@@ -98,7 +107,7 @@ export class Exporter {
     const overlays: unknown[] = [];
     await ensureStyles(projectStyles(d), [this.store.branding().font]);
     // every lyric line, title and card text becomes one overlay: a still PNG, or a short frame list while it animates
-    const items: { ly: Lyric; st: LyricStyle; a: number; b: number; tag: string }[] = [];
+    const items: { ly: Lyric; st: LyricStyle; a: number; b: number; tag: string; mv?: Movable }[] = [];
     if (!o.short && !o.still) {
       const full = contentEnd(d);
       const { intro, outro } = d.cards;
@@ -114,7 +123,7 @@ export class Exporter {
     for (const ly of timed(d.lyrics).filter((l) => l.text.trim())) {
       items.push({ ly, st: trackOf(d, ly).style, a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly' });
     }
-    for (const ti of d.titles.filter((x) => x.text.trim())) items.push({ ly: titleAsLyric(ti), st: ti.style, a: ti.start, b: ti.end, tag: 'ti' });
+    for (const ti of d.titles.filter((x) => x.text.trim())) items.push({ ly: titleAsLyric(ti), st: ti.style, a: ti.start, b: ti.end, tag: 'ti', mv: ti });
     const shown = items.filter((it) => it.b > o.start && it.a < o.end);
     let n = 0;
     for (const it of shown) {
@@ -122,11 +131,11 @@ export class Exporter {
       this.prep.set(`Preparing text ${n}/${shown.length}`);
       await new Promise((r) => setTimeout(r)); // keep the window responsive
       if (o.still) {
-        const png = lyricPngAt(it.ly, it.st, W, H, o.start, it.a, it.b);
+        const png = lyricPngAt(it.ly, it.st, W, H, o.start, it.a, it.b, it.mv);
         overlays.push({ path: await Api.writeOverlay(id, `${it.tag}${n}`, png.b64), start: o.start, end: o.end, x: png.x, y: png.y, fadeIn: 0, fadeOut: 0 });
         continue;
       }
-      const seq = lyricFrames(it.ly, it.st, W, H, it.a, it.b, s.fps);
+      const seq = lyricFrames(it.ly, it.st, W, H, it.a, it.b, s.fps, it.mv);
       if (!seq.frames.length) continue;
       if (seq.frames.length === 1) {
         const path = await Api.writeOverlay(id, `${it.tag}${n}`, seq.frames[0].b64);
@@ -153,20 +162,44 @@ export class Exporter {
     const req = {
       id, name: o.name, output, width: W, height: H, fps: s.fps, start: o.start, end: o.end,
       encoder: this.encoderName(), crf: CRF[s.quality], audioBitrateK: 192, still: !!o.still,
-      globalFade: o.short ? 0 : d.globalFade, clips: rclips, overlays,
+      globalFade: o.short ? 0 : d.globalFade, clips: rclips, overlays, visualizer: d.visualizer ?? null,
     };
     this.prep.set('');
     await Api.queueAdd(req);
   }
 
-  private rclip(c: Clip, kind: string, path: string, hasAudio: boolean, trackMuted: boolean, layer: number) {
+  /** Frames for a shape (white on black) or light-leak transition, at a quarter of the size; FFmpeg scales them up. */
+  private async transFrames(id: string, cid: string, kind: string, what: 'mask' | 'leak', dur: number, fps: number): Promise<string> {
+    const W = 480, H = 270, n = Math.max(2, Math.ceil(dur * fps));
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const x = cv.getContext('2d')!;
+    const q = (p: string) => "'" + p.replace(/\\/g, '/').replace(/'/g, "'\\''") + "'";
+    let list = 'ffconcat version 1.0\n', last = '';
+    for (let k = 0; k < n; k++) {
+      const p = (k + 0.5) / n;
+      x.clearRect(0, 0, W, H);
+      if (what === 'mask') { x.fillStyle = '#000'; x.fillRect(0, 0, W, H); x.fillStyle = '#fff'; x.beginPath(); shapePath(x, kind, p, W, H); x.fill(); }
+      else leakLayer(x, p, W, H, kind === 'leak-warm');
+      last = await Api.writeOverlay(id, `tr_${cid}_${k}`, cv.toDataURL('image/png').split(',')[1]);
+      list += `file ${q(last)}\nduration ${(dur / n).toFixed(4)}\n`;
+    }
+    list += `file ${q(last)}\n`;
+    const lp = join(dirname(last), `tr_${cid}.ffconcat`);
+    await Api.writeText(lp, list);
+    return lp;
+  }
+
+  private rclip(c: Clip, kind: string, path: string, hasAudio: boolean, trackMuted: boolean, layer: number, srcDur = 0) {
     return {
+      srcDur,
+      alpha: kind === 'image' && isSeeThrough(path),
       kind, path, layer, start: c.start, length: c.length, inPoint: c.inPoint, region: c.region, lead: c.lead, looped: c.loop && kind !== 'image',
       hasAudio, audioOn: c.audioOn && !trackMuted, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
-      transitionIn: c.transitionIn, transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
+      transitionIn: c.transitionIn as ({ kind: string; duration: number; frames?: string } | null), transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
       speed: kind === 'image' ? 1 : c.speed || 1, zoom: c.zoom || 1, panX: c.panX ?? 0.5, panY: c.panY ?? 0.5, darkness: c.darkness || 0,
       pip: !!c.pip, boxX: c.boxX ?? 0.5, boxY: c.boxY ?? 0.5, boxW: c.boxW ?? 0.4,
       volPts: (c.volPts ?? []).slice().sort((a, b) => a.t - b.t),
+      keys: (c.keys ?? []).slice().sort((a, b) => a.t - b.t), animIn: c.animIn ?? null, animOut: c.animOut ?? null, animLoop: c.animLoop ?? null,
     };
   }
 

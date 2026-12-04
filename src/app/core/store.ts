@@ -1,3 +1,5 @@
+import { isSeeThrough } from './pathutil';
+import { keysAt } from './motion';
 import { Injectable, computed, signal } from '@angular/core';
 import { Api } from './tauri';
 import { dirname, join, relative, resolve } from './pathutil';
@@ -40,6 +42,33 @@ export class Store {
   readonly peaks = new Map<string, Uint8Array>();
   /** Set when a title is added, so the player can jump to where it is fully shown. */
   readonly showTitle = signal<string | null>(null);
+  /** asks the app to open a tool on the left (e.g. 'transitions') */
+  readonly openTool = signal<string | null>(null);
+  /** full-screen preview: only the video, as it will export */
+  readonly fullView = signal(false);
+  /** quick transition menu opened from the button between two clips */
+  readonly transMenu = signal<{ clipId: string; x: number; y: number } | null>(null);
+
+  /** Adds a keyframe at the playhead to the selected picture, clip or text (with the values it has there). */
+  addKeyHere(): boolean {
+    const s = this.selection();
+    if (!s || (s.type !== 'clip' && s.type !== 'title')) return false;
+    const t = this.time();
+    let ok = false;
+    this.update((d) => {
+      const m = s.type === 'clip' ? d.clips.find((c) => c.id === s.id) : d.titles.find((x) => x.id === s.id);
+      if (!m) return;
+      const start = m.start, len = 'mediaId' in m ? m.length : m.end - m.start;
+      const tau = t - start;
+      if (tau < -1e-3 || tau > len + 1e-3) return;
+      const ks = [...(m.keys ?? [])];
+      if (ks.some((k) => Math.abs(k.t - tau) < 0.04)) { ok = true; return; }
+      ks.push({ t: +Math.max(0, tau).toFixed(3), ...keysAt(ks, tau) });
+      m.keys = ks.sort((a, b) => a.t - b.t);
+      ok = true;
+    });
+    return ok;
+  }
 
   private past: string[] = [];
   private future: string[] = [];
@@ -228,9 +257,12 @@ export class Store {
     if (!tr) return null;
     const len = Math.max(MIN_LEN, m.kind === 'image' ? 5 : m.duration);
     const start = o.start ?? this.trackEnd(tr.id);
+    // a PNG with see-through parts on an upper video track is an overlay: show it whole, not cropped
+    const vts = this.doc().tracks.filter((t) => t.kind === 'video');
+    const overlay = isSeeThrough(m.path) && vts.length > 1 && tr.id !== vts[vts.length - 1].id;
     const clip: Clip = {
       id: uid(), mediaId, track: tr.id, start: Math.max(0, start), inPoint: 0, region: len, lead: 0, length: len, loop: false,
-      audioOn: m.kind === 'audio', volume: 1, fadeIn: 0, fadeOut: 0, transitionIn: null, transitionOut: null, effect: defaultEffect(), fit: 'cover',
+      audioOn: m.kind === 'audio', volume: 1, fadeIn: 0, fadeOut: 0, transitionIn: null, transitionOut: null, effect: defaultEffect(), fit: overlay ? 'contain' : 'cover',
       speed: 1, zoom: 1, panX: 0.5, panY: 0.5, darkness: 0, pip: false, boxX: 0.5, boxY: 0.5, boxW: 0.4, volPts: null,
     };
     this.update((d) => { d.clips.push(clip); });
@@ -315,6 +347,13 @@ export class Store {
         second.region = second.length * sp;
         a.region = cut * sp;
       }
+      // keyframes: each part keeps its own, with a keyframe at the cut so nothing jumps
+      if (a.keys?.length) {
+        const at = { t: 0, ...keysAt(a.keys, cut) };
+        second.keys = [at, ...a.keys.filter((k) => k.t > cut + 1e-3).map((k) => ({ ...k, t: k.t - cut }))];
+        a.keys = [...a.keys.filter((k) => k.t < cut - 1e-3), { ...at, t: cut }];
+      }
+      second.animIn = null; a.animOut = null;
       a.length = cut;
       a.transitionOut = null; a.fadeOut = 0;
       d.clips.push(second);

@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine, Hit } from '../core/engine';
 import { Transform } from '../core/transform';
@@ -14,6 +14,7 @@ type Drag =
 @Component({
   selector: 've-preview',
   imports: [Icon],
+  host: { '[class.full]': 'store.fullView()', '[class.idle]': 'store.fullView() && idle()', '(pointermove)': 'wake()', '(pointerdown)': 'wake()' },
   template: `
   <div class="head">
     <span class="ttl">Player</span>
@@ -28,14 +29,15 @@ type Drag =
     } @else {
       <span class="mute small hint">Click text, the logo or a picture to move or resize it</span>
     }
+    <button type="button" class="sm fs" (click)="store.fullView.set(true)" title="See the video on the whole screen, exactly as it will export (F). Esc to come back"><ve-icon name="full" [size]="14" /> Full screen</button>
     <div class="seg" role="group" aria-label="Project shape">
       <button type="button" [class.on]="store.doc().aspect === '16:9'" [disabled]="store.activeShort() != null" (click)="setAspect('16:9')" title="Wide 16:9 (YouTube, TV)">16:9</button>
       <button type="button" [class.on]="store.doc().aspect === '9:16'" [disabled]="store.activeShort() != null" (click)="setAspect('9:16')" title="Tall 9:16 (Shorts, Reels, Status)">9:16</button>
     </div>
   </div>
   <div class="stage" #stage>
-    <canvas #cv [class.grab]="hover()" [class.dragging]="drag() != null" (pointerdown)="down($event)" (pointermove)="mv($event)" (pointerup)="up()" (pointercancel)="up()"></canvas>
-    @if (box(); as b) {
+    <canvas #cv [class.grab]="hover() && !store.fullView()" [class.dragging]="drag() != null" (pointerdown)="down($event)" (pointermove)="mv($event)" (pointerup)="up()" (pointercancel)="up()"></canvas>
+    @if (!store.fullView() && box(); as b) {
       <div class="sel" [style.left.px]="b.x" [style.top.px]="b.y" [style.width.px]="b.w" [style.height.px]="b.h">
         @for (c of corners; track c) {
           <i class="hd" [class]="'hd ' + c" (pointerdown)="sizeDown($event)" title="Drag to resize"></i>
@@ -54,6 +56,8 @@ type Drag =
     <span class="sp"></span>
     <ve-icon name="volume" [size]="15" />
     <input type="range" class="vol" min="0" max="100" [value]="vol()" (input)="setVol(+$any($event.target).value)" aria-label="Preview volume" title="Player volume (does not change the export)" />
+    <button class="ib" (click)="store.fullView.update((v) => !v)" [attr.aria-label]="store.fullView() ? 'Leave full screen' : 'Full screen'"
+            [title]="store.fullView() ? 'Leave full screen (Esc or F)' : 'Full-screen preview (F)'"><ve-icon [name]="store.fullView() ? 'unfull' : 'full'" /></button>
   </div>
   <input type="range" class="seek" min="0" [max]="range()[1] - range()[0]" step="0.01" [value]="store.time() - range()[0]" (input)="engine.seek(range()[0] + +$any($event.target).value)" aria-label="Position" title="Position in the video" />`,
   styles: [`
@@ -79,6 +83,20 @@ type Drag =
     .play{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;padding:0;background:var(--ink);color:var(--bg0);border:0}
     .clock{font:600 12px ui-monospace,Consolas,monospace;min-width:150px}
     .seek{display:block;width:auto;margin:0 12px 6px}.vol{width:90px}
+    .fs{display:inline-flex;align-items:center;gap:4px;flex:none}
+    /* full-screen preview: only the video; controls show on mouse move */
+    :host(.full){position:fixed;inset:0;z-index:300;background:#000}
+    :host(.full) .head{display:none}
+    :host(.full) .stage{padding:0;background:#000}
+    :host(.full) canvas{box-shadow:none;width:100%;height:100%;object-fit:contain;cursor:pointer}
+    :host(.full) .tp,:host(.full) .seek{position:absolute;left:0;right:0;z-index:2;transition:opacity .3s}
+    :host(.full) .tp{bottom:22px;background:transparent;border:0;padding:6px 18px}
+    :host(.full) .seek{bottom:0;margin:0;padding:0 18px 8px;background:transparent}
+    :host(.full)::after{content:'';position:absolute;left:0;right:0;bottom:0;height:110px;background:linear-gradient(transparent,rgba(0,0,0,.75));pointer-events:none;transition:opacity .3s}
+    :host(.full) .tp,:host(.full) .clock{color:#fff}
+    :host(.full) .ib{color:#eee}
+    :host(.idle) .tp,:host(.idle) .seek,:host(.idle)::after{opacity:0;pointer-events:none}
+    :host(.idle) canvas{cursor:none}
   `],
 })
 export class Preview implements AfterViewInit {
@@ -126,6 +144,25 @@ export class Preview implements AfterViewInit {
     this.engine.onDrawn = () => this.tick.update((v) => v + 1);
     new ResizeObserver(() => this.tick.update((v) => v + 1)).observe(this.stage().nativeElement);
   }
+  idle = signal(false);
+  private idleTimer = 0;
+  /** in full screen the controls hide after 2.5 s without mouse movement */
+  wake() {
+    this.idle.set(false);
+    clearTimeout(this.idleTimer);
+    if (this.store.fullView()) this.idleTimer = window.setTimeout(() => this.idle.set(true), 2500);
+  }
+  private fullFx = effect(() => {
+    const on = this.store.fullView();
+    this.engine.requestDraw();
+    this.wake();
+    // also make the window itself full screen where the system allows it
+    try {
+      if (on && !document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => undefined);
+      if (!on && document.fullscreenElement) void document.exitFullscreen?.().catch(() => undefined);
+    } catch { /* not allowed here: the player still fills the window */ }
+  });
+  private fsExit = document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && this.store.fullView()) this.store.fullView.set(false); });
   setAspect(v: '16:9' | '9:16') { this.store.update((d) => { d.aspect = v; }); }
   setVol(v: number) { this.vol.set(v); this.engine.master = v / 100; }
 
@@ -153,6 +190,7 @@ export class Preview implements AfterViewInit {
     return null;
   }
   down(e: PointerEvent) {
+    if (this.store.fullView()) { this.engine.toggle(); return; } // in full screen a click plays or pauses
     const p = this.pos(e);
     const h = this.hitAt(p.x, p.y);
     if (!h) { this.store.selection.set(null); return; }
@@ -190,6 +228,7 @@ export class Preview implements AfterViewInit {
     this.drag.set({ mode: 'size', cx, cy, d0: Math.max(4, Math.hypot(p.x - cx, p.y - cy)), size0: pl.size });
   }
   mv(e: PointerEvent) {
+    if (this.store.fullView()) return;
     const p = this.pos(e);
     const d = this.drag();
     if (!d) { this.hover.set(!!this.hitAt(p.x, p.y)); return; }

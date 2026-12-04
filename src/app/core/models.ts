@@ -1,3 +1,4 @@
+import { Movable } from './motion';
 export type Kind = 'video' | 'audio' | 'image';
 
 export interface MediaItem {
@@ -27,7 +28,8 @@ export interface Effect {
   hue: number; // -180..180 degrees
 }
 
-export type TransKind = 'fade' | 'flash' | 'dissolve' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down';
+/** a transition id from core/transitions.ts (transition out: fade, flash or dissolve) */
+export type TransKind = string;
 export interface Transition {
   kind: TransKind;
   duration: number;
@@ -40,7 +42,7 @@ export interface Track {
   muted: boolean;
 }
 
-export interface Clip {
+export interface Clip extends Movable {
   id: string;
   mediaId: string;
   track: string;
@@ -117,6 +119,7 @@ export interface LyricStyle {
   shadowColor: string;
   hiColor: string; // sung word colour (karaoke)
   glow: number; // 0..100 glow of sung words
+  smooth?: boolean; // karaoke: the sung colour sweeps across each word (instead of the whole word at once)
   x: number; // % of width, centre of the text
   box: string | null; // background box colour behind the text (titles)
   fill: 'solid' | 'gradient';
@@ -130,7 +133,7 @@ export interface LyricStyle {
 export interface TitleSeg { delay: number; enter: EnterAnim | '' }
 
 /** Text or sticker shown on the video for a time range (Titles row on the timeline). */
-export interface Title {
+export interface Title extends Movable {
   id: string;
   kind: 'text' | 'sticker';
   text: string;
@@ -178,7 +181,19 @@ export interface Project {
   shorts: Short[];
   titles: Title[];
   customFonts: { name: string; path: string }[];
+  /** bars or a wave that move with the music (off when null) */
+  visualizer?: Visualizer | null;
 }
+
+export interface Visualizer {
+  style: 'bars' | 'wave';
+  color: string;
+  x: number; y: number; // centre, % of the frame
+  w: number; h: number; // % of the frame
+  opacity: number;
+  bars: number;
+}
+export const defaultVisualizer = (): Visualizer => ({ style: 'bars', color: '#ffd54a', x: 50, y: 88, w: 80, h: 14, opacity: 0.85, bars: 48 });
 
 export type Corner = 'tl' | 'tr' | 'bl' | 'br';
 export interface Branding {
@@ -244,6 +259,8 @@ export function migrateProject(d: Project): Project {
     c.lead ??= 0; c.speed ??= 1; c.zoom ??= 1; c.panX ??= 0.5; c.panY ??= 0.5; c.darkness ??= 0;
     c.pip ??= false; c.boxX ??= 0.5; c.boxY ??= 0.5; c.boxW ??= 0.4; c.volPts ??= null;
     c.effect = { ...defaultEffect(), ...c.effect };
+    // transitions were renamed when the larger set came in
+    if (c.transitionIn) c.transitionIn.kind = ({ fade: 'black', dissolve: 'cross' } as Record<string, string>)[c.transitionIn.kind] ?? c.transitionIn.kind;
   });
   d.lyrics.forEach((l) => { l.words ??= null; });
   return d;

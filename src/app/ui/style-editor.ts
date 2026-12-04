@@ -1,4 +1,5 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, signal } from '@angular/core';
+import { Api } from '../core/tauri';
 import { EnterAnim, ExitAnim, LyricStyle } from '../core/models';
 import { FontPicker } from './font-picker';
 import { Slider } from './ui';
@@ -27,12 +28,31 @@ export const EXIT_ANIMS: { v: ExitAnim; l: string; d: string }[] = [
   { v: 'none', l: 'None (cut)', d: 'The text simply goes away.' },
 ];
 
+const LS = 'vedit.stylePresets';
+const readPresets = (): { name: string; style: LyricStyle }[] => { try { return JSON.parse(Api.getLS(LS) || '[]'); } catch { return []; } };
+
 /** Style controls shared by lyrics and titles. `part` picks the text or the animation controls. */
 @Component({
   selector: 've-style-editor',
   imports: [Slider, FontPicker],
   template: `
   @if (part() === 'text') {
+    <div class="presets">
+      <div class="ph"><span class="lbl">My styles</span>
+        @if (!naming()) { <button type="button" class="sm" (click)="naming.set(true)" title="Keep this look (font, colours, outline, shadow, animation) to use again on any lyric track, text or card">+ Save this look</button> }
+      </div>
+      @if (naming()) {
+        <div class="nm"><input #nm placeholder="Name, e.g. Gold title" aria-label="Style name" (keydown.enter)="save(nm.value)" (keydown.escape)="naming.set(false)" autofocus />
+          <button type="button" class="sm" (click)="save(nm.value)">Save</button><button type="button" class="sm" (click)="naming.set(false)">Cancel</button></div>
+      }
+      @if (presets().length) {
+        <div class="chips">
+          @for (p of presets(); track p.name) {
+            <span class="chip"><button type="button" class="ap" (click)="use(p.style)" [title]="'Use ' + p.name + ' (keeps the position)'" [style.font-family]="p.style.font" [style.color]="p.style.color">{{ p.name }}</button><button type="button" class="x" (click)="del(p.name)" [attr.aria-label]="'Remove ' + p.name" title="Remove this style">×</button></span>
+          }
+        </div>
+      } @else if (!naming()) { <p class="mute small" style="margin:2px 0 0">Saved looks appear here, for every project.</p> }
+    </div>
     <div class="field"><label>{{ kind() === 'lyrics' ? 'Tamil font' : 'Font' }}</label>
       <ve-font-picker [value]="s().font" label="Font" (changed)="set({font: $event})" /></div>
     @if (kind() === 'lyrics' && s().showSub) {
@@ -113,12 +133,22 @@ export const EXIT_ANIMS: { v: ExitAnim; l: string; d: string }[] = [
       <div class="field"><label>Sung word</label>
         <div class="row cols"><label class="sw"><input type="color" [value]="s().hiColor" (input)="set({hiColor: $any($event.target).value})" aria-label="Sung word colour" /><span>Colour</span></label></div></div>
       <div class="field"><ve-slider label="Glow" [value]="s().glow" [min]="0" [max]="100" [def]="40" (changed)="set({glow: $event})" /></div>
+      <label class="chk" title="The sung colour fills each word from left to right while it is sung, like karaoke on TV"><input type="checkbox" [checked]="!!s().smooth" (change)="set({smooth: $any($event.target).checked})" /> Smooth fill (left to right, word by word)</label>
       <p class="mute small">Word timing: play the song and press <kbd>W</kbd> as each word is sung. Works with Karaoke and Word by word. Untapped words are spread evenly.</p>
     }
   }`,
   styles: [`
     .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
     .cols{gap:10px}
+    .presets{background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:7px 8px;margin-bottom:10px}
+    .ph{display:flex;align-items:center;justify-content:space-between;gap:6px}
+    .lbl{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
+    .nm{display:flex;gap:4px;margin-top:6px}.nm input{flex:1;min-width:0}
+    .chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+    .chip{display:inline-flex;align-items:center;background:#1b1a26;border:1px solid var(--line2);border-radius:14px;overflow:hidden}
+    .chip .ap{border:0;background:transparent;padding:3px 4px 3px 10px;font-size:13px;font-weight:700;text-shadow:0 1px 2px #000}
+    .chip .x{border:0;background:transparent;padding:2px 8px 2px 4px;color:var(--mute)}
+    .chk{display:flex;gap:6px;align-items:center;font-size:12px;margin:4px 0 8px}
     .sw{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;color:var(--mute)}
     .seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
     .seg button{border:0;border-radius:0;background:var(--bg2);padding:4px 10px;font-size:12px}
@@ -134,6 +164,17 @@ export class StyleEditor {
   enters = ENTER_ANIMS;
   exits = EXIT_ANIMS;
   set(p: Partial<LyricStyle>) { this.patch.emit(p); }
+  naming = signal(false);
+  presets = signal<{ name: string; style: LyricStyle }[]>(readPresets());
+  save(name: string) {
+    name = name.trim();
+    if (!name) return;
+    const list = [...this.presets().filter((p) => p.name !== name), { name, style: { ...this.s() } }];
+    this.presets.set(list); Api.setLS(LS, JSON.stringify(list)); this.naming.set(false);
+  }
+  /** a saved look, without its place on screen */
+  use(st: LyricStyle) { const { x, y, ...look } = st; void x; void y; this.patch.emit(look); }
+  del(name: string) { const list = this.presets().filter((p) => p.name !== name); this.presets.set(list); Api.setLS(LS, JSON.stringify(list)); }
   enterDesc() { return this.enters.find((a) => a.v === this.s().enter)?.d ?? ''; }
   exitDesc() { return this.exits.find((a) => a.v === this.s().exit)?.d ?? ''; }
 }

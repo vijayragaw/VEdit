@@ -36,6 +36,8 @@ const P: Record<string, string> = {
   star: 'M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
   close: 'M6 6l12 12M18 6 6 18',
+  full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
+  unfull: 'M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5',
   gap: 'M4 6v12M20 6v12M8 12h8M11 9l-3 3 3 3M13 9l3 3-3 3',
   speed: 'M12 14l4-6M4 18a8 8 0 1 1 16 0',
   adjust: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4',

@@ -4,12 +4,10 @@ import { Api } from '../core/tauri';
 import { Slider } from '../ui/ui';
 import { Icon } from '../ui/icons';
 import { ENTER_ANIMS, StyleEditor } from '../ui/style-editor';
-import { Corner, Effect, Fit, LyricStyle, TransKind, Transition, defaultEffect, trackOf } from '../core/models';
+import { Corner, Effect, Fit, LyricStyle, TransKind, Transition, Visualizer, defaultEffect, defaultVisualizer, trackOf } from '../core/models';
 
-export const TRANSITIONS: { v: TransKind; l: string }[] = [
-  { v: 'fade', l: 'Fade from black' }, { v: 'flash', l: 'Flash (white)' }, { v: 'dissolve', l: 'Dissolve' },
-  { v: 'slide-left', l: 'Slide left' }, { v: 'slide-right', l: 'Slide right' }, { v: 'slide-up', l: 'Slide up' }, { v: 'slide-down', l: 'Slide down' },
-];
+import { TGROUPS, TRANSITIONS, transId } from '../core/transitions';
+import { MotionEditor } from '../ui/motion-editor';
 const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
 const parseT = (v: string): number | null => {
   const p = v.trim().split(':').map(Number);
@@ -17,12 +15,12 @@ const parseT = (v: string): number | null => {
   return p.length === 2 ? p[0] * 60 + p[1] : p[0];
 };
 
-type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
+type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | 'project';
 
 /** Right-hand panel: shows the settings of whatever is selected (clip, title, lyrics) in tabs. */
 @Component({
   selector: 've-inspector',
-  imports: [Slider, Icon, StyleEditor],
+  imports: [Slider, Icon, StyleEditor, MotionEditor],
   template: `
   <div class="head">
     <ve-icon [name]="headIcon()" [size]="15" />
@@ -119,7 +117,9 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
           <div class="field"><label>In</label>
             <select (change)="setTrans('transitionIn', $any($event.target).value)" aria-label="Transition in">
               <option value="" [selected]="!c.transitionIn">None</option>
-              @for (t of trans; track t.v) { <option [value]="t.v" [selected]="c.transitionIn?.kind === t.v">{{ t.l }}</option> }</select></div>
+              @for (g of tgroups; track g) { <optgroup [label]="g">
+                @for (t of trans; track t.id) { @if (t.group === g) { <option [value]="t.id" [selected]="tid(c.transitionIn?.kind) === t.id">{{ t.name }}</option> } }
+              </optgroup> }</select></div>
           @if (c.transitionIn) { <div class="field"><ve-slider label="Length" [value]="c.transitionIn.duration" [min]="0.1" [max]="3" [step]="0.1" [decimals]="1" unit=" s" (changed)="setTransLen('transitionIn', $event)" /></div> }
           <div class="sec">Transition out</div>
           <div class="field"><label>Out</label>
@@ -129,8 +129,9 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
               <option value="flash" [selected]="c.transitionOut?.kind === 'flash'">Flash (white)</option>
               <option value="dissolve" [selected]="c.transitionOut?.kind === 'dissolve'">Dissolve out</option></select></div>
           @if (c.transitionOut) { <div class="field"><ve-slider label="Length" [value]="c.transitionOut.duration" [min]="0.1" [max]="3" [step]="0.1" [decimals]="1" unit=" s" (changed)="setTransLen('transitionOut', $event)" /></div> }
-          <p class="mute small">Dissolve and slide work best when this clip starts exactly where the previous clip on the same track ends. More in Transitions on the left.</p>
+          <p class="mute small">The transition mixes this clip with the clip that ends where it starts on the same track; both keep playing. With no clip before it, it comes in from black. Tiles that show each one are in Transitions on the left, or click the round button between two clips.</p>
         }
+        @case ('move') { <ve-motion-editor [item]="{ kind: 'clip', id: c.id }" /> }
         @case ('audio') {
           @if (media()?.hasAudio) {
             <div class="sec">Sound</div>
@@ -161,6 +162,8 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
         <div class="field"><label>End</label><input [value]="f(t.end)" (change)="titleTime('end', $any($event.target).value)" aria-label="End" /></div>
         <div class="sec">Look</div>
         <ve-style-editor [s]="t.style" [kind]="t.kind === 'sticker' ? 'sticker' : 'title'" part="text" (patch)="store.setTitleStyle(t.id, $event)" />
+      } @else if (tab() === 'move') {
+        <ve-motion-editor [item]="{ kind: 'title', id: t.id }" [inOut]="false" />
       } @else {
         <ve-style-editor [s]="t.style" [kind]="t.kind === 'sticker' ? 'sticker' : 'title'" part="anim" (patch)="store.setTitleStyle(t.id, $event)" />
         @if (titleLines().length > 1) {
@@ -277,6 +280,22 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
           }
           <div class="field" style="margin-top:8px"><ve-slider label="Fade in/out" [value]="store.doc().globalFade" [min]="0" [max]="3" [step]="0.1" [def]="0" [decimals]="1" unit=" s" (changed)="setFade($event)" /></div>
           <p class="mute small">Fade in/out applies to the whole video, picture and sound. Cards appear on the full video, not on Shorts.</p>
+          <div class="sec">Music visualizer</div>
+          <label class="inl"><input type="checkbox" [checked]="!!store.doc().visualizer" (change)="toggleVis($any($event.target).checked)" /> Bars or a wave that move with the music</label>
+          @if (store.doc().visualizer; as v) {
+            <div class="seg" style="margin:6px 0">
+              <button type="button" [class.on]="v.style === 'bars'" (click)="setVis({style: 'bars'})">Bars</button>
+              <button type="button" [class.on]="v.style === 'wave'" (click)="setVis({style: 'wave'})">Wave</button>
+            </div>
+            <div class="field"><label>Colour</label><input type="color" [value]="v.color" (input)="setVis({color: $any($event.target).value})" aria-label="Visualizer colour" /></div>
+            @if (v.style === 'bars') { <div class="field"><ve-slider label="Bars" [value]="v.bars" [min]="8" [max]="128" [step]="1" [def]="48" (changed)="setVis({bars: $event})" /></div> }
+            <div class="field"><ve-slider label="Width" [value]="v.w" [min]="5" [max]="100" [def]="80" unit="%" (changed)="setVis({w: $event})" /></div>
+            <div class="field"><ve-slider label="Height" [value]="v.h" [min]="2" [max]="60" [def]="14" unit="%" (changed)="setVis({h: $event})" /></div>
+            <div class="field"><ve-slider label="Left / right" [value]="v.x" [min]="0" [max]="100" [def]="50" unit="%" (changed)="setVis({x: $event})" /></div>
+            <div class="field"><ve-slider label="Up / down" [value]="v.y" [min]="0" [max]="100" [def]="88" unit="%" (changed)="setVis({y: $event})" /></div>
+            <div class="field"><ve-slider label="Opacity" [value]="v.opacity * 100" [min]="5" [max]="100" [def]="85" unit="%" (changed)="setVis({opacity: $event / 100})" /></div>
+            <p class="mute small">It sits above the video and under the lyrics. The player shows the loudness; the exported video draws the real sound frequencies, so the bars move a little differently there.</p>
+          }
           <div class="sec">Logo and channel name</div>
           <button type="button" (click)="store.selection.set({type: 'brand', id: 'brand'})" title="Logo picture, channel name, size, position and copyright line">Edit logo and channel name</button>
           <div class="sec">Tracks</div>
@@ -328,6 +347,8 @@ export class Inspector {
   ];
   speeds = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
   trans = TRANSITIONS;
+  tgroups = TGROUPS;
+  tid = (k?: string) => (k ? transId(k) : '');
   cardKeys: ('intro' | 'outro')[] = ['intro', 'outro'];
   corners: { v: Corner; l: string; s: string }[] = [{ v: 'tl', l: 'Top left', s: '↖' }, { v: 'tr', l: 'Top right', s: '↗' }, { v: 'bl', l: 'Bottom left', s: '↙' }, { v: 'br', l: 'Bottom right', s: '↘' }];
   readonly Math = Math;
@@ -362,11 +383,12 @@ export class Inspector {
       if (k === 'audio') return [{ id: 'audio', l: 'Audio', icon: 'audio' }, { id: 'speed', l: 'Speed', icon: 'speed' }, { id: 'video', l: 'Basic', icon: 'details' }];
       const out: { id: Tab; l: string; icon: string }[] = [{ id: 'video', l: 'Video', icon: 'video' }];
       if (k === 'video') out.push({ id: 'speed', l: 'Speed', icon: 'speed' });
-      out.push({ id: 'adjust', l: 'Adjust', icon: 'adjust' }, { id: 'anim', l: 'Animation', icon: 'anim' });
+      out.push({ id: 'adjust', l: 'Adjust', icon: 'adjust' }, { id: 'anim', l: 'Transition', icon: 'transition' }, { id: 'move', l: 'Motion', icon: 'move' });
       if (k === 'video') out.push({ id: 'audio', l: 'Audio', icon: 'audio' });
       return out;
     }
-    if (m === 'title' || m === 'card') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }];
+    if (m === 'title') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'move', l: 'Motion', icon: 'move' }];
+    if (m === 'card') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }];
     if (m === 'brand') return [{ id: 'text', l: 'Logo', icon: 'image' }];
     return [{ id: 'text', l: 'Lyrics text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'project', l: 'Project', icon: 'details' }];
   });
@@ -437,6 +459,8 @@ export class Inspector {
   setStyle(p: Partial<LyricStyle>) { this.store.setTrackStyle(this.curTrack().id, p); }
   editCard(k: 'intro' | 'outro') { this.store.selection.set({ type: 'card', id: k + ':t' }); }
   pickCardPart(w: 't' | 's') { const cd = this.card(); if (cd) this.store.selection.set({ type: 'card', id: cd.key + ':' + w }); }
+  toggleVis(on: boolean) { this.store.update((d) => { d.visualizer = on ? defaultVisualizer() : null; }); }
+  setVis(p: Partial<Visualizer>) { this.store.update((d) => { if (d.visualizer) Object.assign(d.visualizer, p); }, 'vis' + Object.keys(p)[0]); }
   setCardStyle(p: Partial<LyricStyle>) {
     const cd = this.card(); if (!cd) return;
     this.store.update((d) => { Object.assign(d.cards[cd.key][cd.which], p); }, 'cst' + cd.key + cd.which + Object.keys(p).join());

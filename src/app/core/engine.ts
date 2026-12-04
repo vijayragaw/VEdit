@@ -8,11 +8,28 @@ import { Store } from './store';
 import { Clip, MediaItem } from './models';
 import { cardDim, cardItems, clamp, drawBranding, drawLyricAt, ease, ensureStyles, getImage, layoutLyric, Layout } from './overlay';
 import { Lyric, LyricStyle, envelopeAt, projectStyles, trackOf } from './models';
-import { contentEnd, effectiveClips, holdAfter, layerOf } from './timeline-util';
+import { contentEnd, effectiveClips, layerOf, prevOf, srcAt, tailExt, transLen } from './timeline-util';
+import { transDef } from './transitions';
+import { NO_MOTION, applyMotion, motionAt } from './motion';
 import { effEnd, timed, titleAsLyric } from './lyrics';
 
 /** Something drawn on the player that can be picked and dragged. Boxes are in canvas pixels. */
 export interface Hit { type: 'lyric' | 'title' | 'brand' | 'clip' | 'card'; id: string; x: number; y: number; w: number; h: number; pip?: boolean }
+
+/** A box moved by motion (turning is left out: the box stays upright). */
+function moveBox(b: { x: number; y: number; w: number; h: number }, mo: { s: number; x: number; y: number }, W: number, H: number, cx = b.x + b.w / 2, cy = b.y + b.h / 2) {
+  if (mo === NO_MOTION) return b;
+  const nx = cx + (b.x - cx) * mo.s + mo.x * W, ny = cy + (b.y - cy) * mo.s + mo.y * H;
+  return { x: nx, y: ny, w: b.w * mo.s, h: b.h * mo.s };
+}
+
+/** How a transition looks when there is no clip before it to mix with (same rule as render.rs). */
+export function loneKind(k: string): 'alpha' | 'black' | 'white' | 'left' | 'right' | 'up' | 'down' {
+  if (k === 'black' || k === 'fade' || k === 'iris' || k === 'box') return 'black';
+  if (k === 'white' || k === 'flash' || k === 'glow' || k.startsWith('leak')) return 'white';
+  if (/^(push|slide|whip)-/.test(k)) return k.split('-')[1] as 'left';
+  return 'alpha';
+}
 
 @Injectable({ providedIn: 'root' })
 export class Engine {
@@ -38,6 +55,7 @@ export class Engine {
       const d = this.store.doc();
       this.store.peaksVersion();
       this.store.activeShort();
+      this.store.fullView();
       const t = this.store.time();
       this.gc();
       if (!untracked(this.store.playing)) untracked(() => this.seekMedia(t));
@@ -183,10 +201,10 @@ export class Engine {
       }
     }
   }
-  private srcTime(c: Clip, t: number): number {
-    const local = Math.max(0, t - c.start) * (c.speed || 1);
-    if (c.loop && c.region > 0) return c.inPoint + ((local + c.lead) % c.region);
-    return c.inPoint + local;
+  private srcTime(c: Clip, t: number, all?: Clip[]): { t: number; rate: number } {
+    const m = this.store.media(c.mediaId);
+    const ext = all ? tailExt(c, all) : 0;
+    return srcAt(c, Math.max(0, t - c.start), ext, m?.kind === 'video' ? m.duration : 0);
   }
   private fadeFactor(c: Clip, t: number): number {
     const local = t - c.start, rem = c.start + c.length - t;
@@ -202,17 +220,19 @@ export class Engine {
     for (const c of all) {
       const m = d.media.find((x) => x.id === c.mediaId);
       if (!m || m.kind === 'image') continue;
-      const active = t >= c.start && t < c.start + c.length;
+      // a clip keeps playing (picture only) under the transition into the next clip
+      const ext = m.kind === 'video' ? tailExt(c, all) : 0;
+      const active = t >= c.start && t < c.start + c.length + ext;
       const e = this.elFor(c, m);
       if (!e) continue;
       const tr = d.tracks.find((x) => x.id === c.track);
-      const wantSound = c.audioOn;
+      const wantSound = c.audioOn && t < c.start + c.length;
       e.muted = !wantSound || !!tr?.muted;
       e.volume = clamp(c.volume * envelopeAt(c.volPts, t - c.start) * this.fadeFactor(c, t) * this.master);
-      const rate = c.speed || 1;
-      if (Math.abs(e.playbackRate - rate) > 1e-3) e.playbackRate = rate;
+      const src = this.srcTime(c, t, all);
+      if (Math.abs(e.playbackRate - src.rate) > 1e-3) e.playbackRate = clamp(src.rate, 0.0625, 16);
       if (active) {
-        const want = this.srcTime(c, t);
+        const want = src.t;
         if (Math.abs(e.currentTime - want) > 0.3 * Math.max(1, c.speed || 1) && e.readyState >= 1) e.currentTime = want;
         if (e.paused) e.play().catch(() => undefined);
       } else {
@@ -224,12 +244,14 @@ export class Engine {
   }
   private seekMedia(t: number) {
     const d = this.store.doc();
-    for (const c of this.clipsNow()) {
+    const all = this.clipsNow();
+    for (const c of all) {
       const m = d.media.find((x) => x.id === c.mediaId);
       if (!m || m.kind !== 'video') continue;
-      if (t >= c.start && t < c.start + c.length + 0.5) {
+      const ext = tailExt(c, all);
+      if (t >= c.start && t < c.start + c.length + Math.max(ext, 0.5)) {
         const e = this.elFor(c, m);
-        const want = this.srcTime(c, Math.min(t, c.start + c.length));
+        const want = this.srcTime(c, Math.min(t, c.start + c.length + ext), all).t;
         if (e && e.readyState >= 1 && Math.abs(e.currentTime - want) > 0.02) e.currentTime = want;
       }
     }
@@ -254,7 +276,11 @@ export class Engine {
     return im.complete && im.naturalWidth ? im : null;
   }
 
-  size(): [number, number] { return this.tall ? [540, 960] : [960, 540]; }
+  /** canvas size: sharper in the full-screen preview */
+  size(): [number, number] {
+    const k = this.store.fullView() ? 2 : 1;
+    return this.tall ? [540 * k, 960 * k] : [960 * k, 540 * k];
+  }
 
   draw(t: number) {
     const cv = this.canvas, ctx = this.ctx;
@@ -271,17 +297,45 @@ export class Engine {
       .filter((c) => d.media.find((m) => m.id === c.mediaId)?.kind !== 'audio')
       .sort((a, b) => layerOf(d, a.track) - layerOf(d, b.track) || a.start - b.start);
     for (const c of vis) {
-      const hold = holdAfter(c, all);
-      if (t < c.start || t >= c.start + c.length + hold) continue;
       const m = d.media.find((x) => x.id === c.mediaId);
       if (!m) continue;
-      this.drawClip(ctx, c, m, t, W, H, hold);
+      const a = prevOf(c, all);
+      const def = transDef(c.transitionIn?.kind);
+      if (a && def) {
+        // transition window: both clips play and are mixed (the earlier clip skips drawing itself here)
+        const len = transLen(c, a);
+        if (t >= c.start && t < c.start + len) {
+          const ma = d.media.find((x) => x.id === a.mediaId);
+          const ca = this.layerCanvas(0, W, H), cb = this.layerCanvas(1, W, H);
+          if (ma) this.drawClip(ca, a, ma, t, W, H, true); 
+          this.drawClip(cb, c, m, t, W, H, true);
+          ctx.save();
+          def.draw(ctx, ca.canvas, cb.canvas, clamp((t - c.start) / len), W, H);
+          ctx.restore();
+          continue;
+        }
+      }
+      if (t < c.start || t >= c.start + c.length) continue;
+      this.drawClip(ctx, c, m, t, W, H, !!a && !!def);
     }
     this.drawOverlays(ctx, t, W, H);
     this.onDrawn?.();
   }
 
-  private drawClip(ctx: CanvasRenderingContext2D, c: Clip, m: MediaItem, t: number, W: number, H: number, hold: number) {
+  private layers: HTMLCanvasElement[] = [];
+  /** offscreen canvas for one side of a transition, cleared to black */
+  private layerCanvas(i: number, W: number, H: number): CanvasRenderingContext2D {
+    let c = this.layers[i];
+    if (!c) { c = this.layers[i] = document.createElement('canvas'); }
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    const x = c.getContext('2d')!;
+    x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.filter = 'none'; x.globalCompositeOperation = 'source-over';
+    x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+    return x;
+  }
+
+  /** `mixed`: the transition into this clip is drawn by the mix, so only the plain picture is drawn here */
+  private drawClip(ctx: CanvasRenderingContext2D, c: Clip, m: MediaItem, t: number, W: number, H: number, mixed = false) {
     let src: CanvasImageSource | null = null, sw = 0, sh = 0;
     if (m.kind === 'image') {
       const im = this.image(m);
@@ -305,37 +359,43 @@ export class Engine {
     ctx.filter = f.length ? f.join(' ') : 'none';
     let alpha = 1, dx = 0, dy = 0, blackA = 0, flash = false;
     const ti = c.transitionIn;
-    if (ti && ti.duration > 0.01 && local < ti.duration) {
-      const p = ease(local / ti.duration);
-      if (ti.kind === 'dissolve') alpha = p;
-      else if (ti.kind === 'fade') blackA = 1 - local / ti.duration;
-      else if (ti.kind === 'flash') { blackA = 1 - local / ti.duration; flash = true; }
-      else if (ti.kind === 'slide-left') dx = (1 - p) * W;
-      else if (ti.kind === 'slide-right') dx = -(1 - p) * W;
-      else if (ti.kind === 'slide-up') dy = (1 - p) * H;
-      else if (ti.kind === 'slide-down') dy = -(1 - p) * H;
+    if (!mixed && ti && ti.duration > 0.01 && local < ti.duration) {
+      // no clip before it: comes in from black, white, the side, or over the layers below
+      const p = ease(local / ti.duration), k = loneKind(ti.kind);
+      if (k === 'alpha') alpha = p;
+      else if (k === 'black') blackA = 1 - local / ti.duration;
+      else if (k === 'white') { blackA = 1 - local / ti.duration; flash = true; }
+      else if (k === 'left') dx = (1 - p) * W;
+      else if (k === 'right') dx = -(1 - p) * W;
+      else if (k === 'up') dy = (1 - p) * H;
+      else if (k === 'down') dy = -(1 - p) * H;
     }
     const to = c.transitionOut;
-    if (to && to.duration > 0.01 && local > c.length - to.duration) {
+    if (to && to.duration > 0.01 && local > c.length - to.duration && local <= c.length) {
       const q = clamp((local - (c.length - to.duration)) / to.duration);
       if (to.kind === 'dissolve') alpha *= 1 - q;
       else { blackA = Math.max(blackA, q); flash = to.kind === 'flash'; }
     }
     ctx.globalAlpha = alpha;
+    // keyframes and picture animations (In / Out / Loop) move the picture about its centre
+    const mo = motionAt(c, local, c.length);
     const z = c.zoom || 1, px = c.panX ?? 0.5, py = c.panY ?? 0.5;
     const baseFilter = ctx.filter;
     if (c.pip) {
       // picture-in-picture: the whole picture inside its box
       const bw = W * c.boxW, bh = (bw * sh) / sw;
       const bx = W * c.boxX - bw / 2 + dx, by = H * c.boxY - bh / 2 + dy;
+      applyMotion(ctx, mo, bx + bw / 2, by + bh / 2, W, H);
       ctx.drawImage(src, bx, by, bw, bh);
       ctx.filter = 'none';
       if (c.darkness > 0.005) { ctx.fillStyle = `rgba(0,0,0,${c.darkness})`; ctx.fillRect(bx, by, bw, bh); }
       if (blackA > 0.003) { ctx.globalAlpha = 1; ctx.fillStyle = flash ? `rgba(255,255,255,${blackA})` : `rgba(0,0,0,${blackA})`; ctx.fillRect(bx, by, bw, bh); }
       ctx.restore();
-      this.hits.push({ type: 'clip', id: c.id, x: bx, y: by, w: bw, h: bh, pip: true });
+      const hb = moveBox({ x: bx, y: by, w: bw, h: bh }, mo, W, H);
+      this.hits.push({ type: 'clip', id: c.id, ...hb, pip: true });
       return;
     }
+    applyMotion(ctx, mo, W / 2, H / 2, W, H);
     if (c.fit === 'blur') {
       // blurred copy fills the frame, the whole picture sits on top
       const bs = Math.max(W / sw, H / sh);
@@ -355,8 +415,44 @@ export class Engine {
     }
     if (blackA > 0.003) { ctx.globalAlpha = 1; ctx.fillStyle = flash ? `rgba(255,255,255,${blackA})` : `rgba(0,0,0,${blackA})`; ctx.fillRect(0, 0, W, H); }
     ctx.restore();
-    this.hits.push({ type: 'clip', id: c.id, x: Math.max(0, x), y: Math.max(0, y), w: Math.min(W, dw), h: Math.min(H, dh) });
-    void hold;
+    if (local <= c.length) {
+      const hb = moveBox({ x: Math.max(0, x), y: Math.max(0, y), w: Math.min(W, dw), h: Math.min(H, dh) }, mo, W, H, W / 2, H / 2);
+      this.hits.push({ type: 'clip', id: c.id, ...hb });
+    }
+  }
+
+  /**
+   * Music visualizer in the player, from the song's loudness (the export draws it from the real
+   * frequencies of the sound, so it moves a little differently there).
+   */
+  private drawVisualizer(ctx: CanvasRenderingContext2D, t: number, W: number, H: number) {
+    const v = this.store.doc().visualizer!;
+    const d = this.store.doc();
+    const c = this.clipsNow().find((x) => t >= x.start && t < x.start + x.length && x.audioOn && this.store.peaks.has(x.mediaId) && d.media.find((m) => m.id === x.mediaId)?.kind === 'audio')
+      ?? this.clipsNow().find((x) => t >= x.start && t < x.start + x.length && x.audioOn && this.store.peaks.has(x.mediaId));
+    const vw = (W * v.w) / 100, vh = (H * v.h) / 100, x0 = (W * v.x) / 100 - vw / 2, y0 = (H * v.y) / 100 - vh / 2;
+    const p = c ? this.store.peaks.get(c.mediaId)! : null;
+    const s = c ? srcAt(c, t - c.start, 0, 0).t : 0;
+    const e = (tt: number) => (p ? (p[Math.max(0, Math.min(p.length - 1, Math.floor(tt * 100)))] ?? 0) / 255 : 0);
+    ctx.save();
+    ctx.globalAlpha = v.opacity;
+    ctx.fillStyle = v.color;
+    if (v.style === 'wave') {
+      const n = Math.max(2, Math.floor(vw / 2));
+      for (let i = 0; i < n; i++) {
+        const a = e(s - 0.5 + i / n) * vh * 0.95;
+        ctx.fillRect(x0 + (i * vw) / n, y0 + (vh - a) / 2, Math.max(1, vw / n), Math.max(1, a));
+      }
+    } else {
+      const n = Math.max(8, Math.min(128, v.bars)), bw = vw / n, now = e(s);
+      for (let i = 0; i < n; i++) {
+        const f = i / (n - 1);
+        const a = Math.min(1, e(s - 0.03 * i) * (1.2 - 0.55 * f) + 0.08 * now * Math.sin(i * 1.7 + s * 9));
+        const bh = Math.max(1, a * vh);
+        ctx.fillRect(x0 + i * bw, y0 + vh - bh, bw * 0.75, bh);
+      }
+    }
+    ctx.restore();
   }
 
   private layout(ctx: CanvasRenderingContext2D, ly: Lyric, st: LyricStyle, W: number, H: number): Layout {
@@ -388,6 +484,7 @@ export class Engine {
         }
       }
     }
+    if (d.visualizer) this.drawVisualizer(ctx, t, W, H);
     // lyrics: the line on screen on each lyric track
     const on = timed(d.lyrics).filter((l) => l.text.trim() && l.start! <= t && t < effEnd(d.lyrics, l, total));
     for (const tr of d.lyricTracks) {
@@ -401,8 +498,9 @@ export class Engine {
       if (t < ti.start || t >= ti.end || !ti.text.trim()) continue;
       const ly = titleAsLyric(ti);
       const L = this.layout(ctx, ly, ti.style, W, H);
-      drawLyricAt(ctx, L, ly, ti.style, t, ti.start, ti.end);
-      this.hits.push({ type: 'title', id: ti.id, ...L.bbox });
+      const mo = motionAt(ti, t - ti.start, ti.end - ti.start);
+      drawLyricAt(ctx, L, ly, ti.style, t, ti.start, ti.end, { mo, W, H });
+      this.hits.push({ type: 'title', id: ti.id, ...moveBox(L.bbox, mo, W, H, L.xc, L.yc) });
     }
     const bb = drawBranding(ctx, this.store.branding(), W, H, () => this.requestDraw());
     if (bb) this.hits.push({ type: 'brand', id: 'brand', ...bb });

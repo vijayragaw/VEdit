@@ -19,7 +19,13 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Media library (video/image/audio), multitrack timeline, zoom, snap, undo/redo
 - Trim, split (S), delete, repeat a part (L), duplicate (Ctrl+D), drag/rearrange
 - Per clip: speed 0.25×–4× (sound keeps pitch), Fill / Whole / Blurred sides, zoom, move, darkness, use part of the file (Start here / End here)
-- Filters gallery (13 looks), Adjust (brightness, contrast, saturation, hue, blur, B&W, sepia, vignette), transitions gallery (fade, flash, dissolve, slides)
+- Filters gallery (13 looks), Adjust (brightness, contrast, saturation, hue, blur, B&W, sepia, vignette)
+- 57 transitions in 7 groups (Seamless, Soft, Light, Slide and push, Wipe, Shape, Effect): both clips keep playing during the transition (no frozen frame); a clip with too little footage left slows down slightly instead of freezing
+- Transition button between two clips on the timeline with a quick menu (recent ones first), and a Transitions panel with tiles that show each effect, search, groups and Favourites
+- Motion: keyframes (size, position, turn, opacity) with ◆ marks on the timeline (K adds one), and picture animations In / Out / Loop (fade, grow, slide, turn, pop; Ken Burns slow zoom, pulse, heartbeat, float, swing, shake, spin) for pictures, clips and text
+- Full-screen preview (F): only the video, as it will export; controls appear on mouse move
+- Transparent PNG overlays stay see-through in the export
+- Music visualizer: bars or a wave that move with the song, any colour, size and place
 - Text and stickers on the video (Text row on the timeline), 12 text styles; each line of a text can appear at its own time with its own animation
 - Click anything on the player (text, sticker, lyric track, card text, logo, picture) to move it, pull a corner to resize it, arrow keys to nudge; pictures can be picture-in-picture
 - Two-colour text: gradient, *starred* words in an accent colour, own colour for line 2
@@ -28,9 +34,10 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Logo and channel name anywhere on the frame, any size (2–60%)
 - Music editing: pick a part on the waveform and cut or copy it (gap closes, lyrics follow), paste at the playhead, volume points, normalize, click-free cuts
 - Copy and paste (Ctrl+C / Ctrl+V), pick several items with Ctrl+click
+- Saved looks (My styles) for lyric tracks, texts and cards, kept for every project
 - Six colour themes, large interface option, hover help on every control, shortcuts sheet (?) where every shortcut can be changed
 - Audio: MP3/WAV, multiple tracks, waveforms, volume, fade in/out; video sound muted by default
-- Lyrics: tap start / end / word (Enter, E, W), Karaoke (sung word colour and glow), word by word, two-line rows (| or Pair lines / Join / Split), import from song tags (text, LRC or timed SYLT), SRT and LRC import, SRT export
+- Lyrics: tap start / end / word (Enter, E, W), Karaoke (sung word colour and glow, or smooth left-to-right fill), Tanglish second line written from the Tamil (rule-based, no AI), word by word, two-line rows (| or Pair lines / Join / Split), import from song tags (text, LRC or timed SYLT), SRT and LRC import, SRT export
 - Lyric animations: fade, slide, zoom in/out, blur, bounce, word by word (rising); exits: fade, slide, shrink, blur. The export uses the same drawing code as the player.
 - 61 bundled fonts (16 Tamil), searchable font picker with Tamil preview and Favourites, your own font files
 - Intro/outro cards, saved channel branding (name/logo/copyright)
@@ -39,10 +46,11 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Projects `.vedit`, autosave every 2 s, crash recovery, media relinking
 
 ## Shortcuts
-Press ? in the app to see them all and change any of them. Defaults: Space play/pause · S split · L repeat · T add text · Delete remove · Ctrl+C/V copy/paste · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s), or move the selected item on the player
+Press ? in the app to see them all and change any of them. Defaults: Space play/pause · F full screen · K keyframe · S split · L repeat · T add text · Delete remove · Ctrl+C/V copy/paste · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s), or move the selected item on the player
 
 ## Known limits
 - Tested: UI in a browser harness; render pipeline against real FFmpeg (Linux). Not yet run: the Tauri window and installer on Windows.
-- Animated text is exported as short PNG frame lists, so long Karaoke songs take a little longer to prepare.
+- Animated text is exported as short PNG frame lists, so long Karaoke songs take a little longer to prepare. Moving text (keyframes, loops) is exported frame by frame.
+- The visualizer in the player follows the song's loudness; the export draws the real frequencies, so the bars move a little differently.
 - Preview volume capped at 100%. Preview of some codecs may use an auto-made proxy.
 - 4K depends on your hardware; export time depends on your PC.

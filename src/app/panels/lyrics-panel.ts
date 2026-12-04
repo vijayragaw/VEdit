@@ -1,3 +1,4 @@
+import { hasTamil, tanglish } from '../core/tanglish';
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine } from '../core/engine';
@@ -50,6 +51,13 @@ const parseT = (v: string): number | null => {
       <button class="sm danger" (click)="store.clearLyricTimes()">Clear times</button>
     </div>
     <p class="mute small">Play the song. Press <kbd>Enter</kbd> when a line starts and <kbd>E</kbd> when it ends. If you skip the end, the line ends when the next one starts. For Karaoke, press <kbd>W</kbd> as each word is sung. You can also drag lines on the timeline.</p>
+
+    <div class="sec">English letters (Tanglish)</div>
+    <div class="row wrap">
+      <button class="sm" (click)="tanglishAll(false)" title="Write each Tamil line in English letters as its second line (lines that already have one are kept)">அ → a  Add Tanglish lines</button>
+      <button class="sm" (click)="tanglishAll(true)" title="Write the Tanglish line again for every line (replaces the second lines)">Redo all</button>
+    </div>
+    <p class="mute small">Puts “kannae kalaimaanae” under “கண்ணே கலைமானே”. No internet or AI: plain spelling rules. You can correct any line in its second-line box. Its look is the “second line” look in Lyrics text on the right.</p>
 
     <div class="sec">Two lines at once</div>
     <div class="row wrap">
@@ -256,6 +264,19 @@ export class LyricsPanel {
     const r = this.store.tapWord(this.store.time());
     if (!r) this.store.notify('No line is on screen yet.');
     else if (r.done) this.store.notify('All words of this line are timed. Use W× on the row to redo.');
+  }
+  tanglishAll(all: boolean) {
+    let n = 0;
+    this.store.update((d) => {
+      for (const l of d.lyrics) {
+        if (!hasTamil(l.text) || (!all && l.sub.trim())) continue;
+        l.sub = tanglish(l.text.replace(/\*/g, '')).replace(/\s*\|\s*/g, ' / ');
+        n++;
+      }
+      // make sure the second line is shown
+      for (const t of d.lyricTracks) t.style.showSub = true;
+    });
+    this.store.notify(n ? `Tanglish added to ${n} line${n > 1 ? 's' : ''}` : 'No Tamil lines without a second line.');
   }
   pair() {
     if (this.store.doc().lyrics.length < 2) { this.store.notify('Need at least two lines.'); return; }

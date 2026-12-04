@@ -31,8 +31,11 @@ impl Default for REffect {
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct RTransition {
-    pub kind: String, // fade | flash | dissolve | slide-left | slide-right | slide-up | slide-down
+    pub kind: String, // an id from src/app/core/transitions.ts
     pub duration: f64,
+    /// ffconcat list of frames drawn by the editor (moving shape mask, or light leak)
+    #[serde(default)]
+    pub frames: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -66,6 +69,35 @@ pub struct RClip {
     pub box_y: f64,
     pub box_w: f64,    // box width, part of the frame width
     pub vol_pts: Vec<VolPt>, // volume points, seconds from the clip start
+    pub src_dur: f64,        // length of the source video (0 = unknown); a transition may read past the out point
+    pub keys: Vec<RKey>,     // keyframes (src/app/core/motion.ts)
+    pub anim_in: Option<RAnim>,
+    pub anim_out: Option<RAnim>,
+    pub anim_loop: Option<RAnim>,
+    pub alpha: bool, // a picture with see-through parts (PNG): keep them see-through
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct RKey {
+    pub t: f64,
+    pub s: f64,
+    pub x: f64, // % of the frame width
+    pub y: f64, // % of the frame height
+    pub r: f64, // degrees
+    pub a: f64,
+}
+impl Default for RKey {
+    fn default() -> Self {
+        RKey { t: 0.0, s: 1.0, x: 0.0, y: 0.0, r: 0.0, a: 1.0 }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct RAnim {
+    pub kind: String,
+    pub dur: f64,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -81,7 +113,8 @@ impl Default for RClip {
             looped: false, has_audio: false, audio_on: false, volume: 1.0, fade_in: 0.0, fade_out: 0.0,
             transition_in: None, transition_out: None, effect: REffect::default(), fit: "cover".into(),
             speed: 1.0, zoom: 1.0, pan_x: 0.5, pan_y: 0.5, darkness: 0.0,
-            pip: false, box_x: 0.5, box_y: 0.5, box_w: 0.4, vol_pts: vec![],
+            pip: false, box_x: 0.5, box_y: 0.5, box_w: 0.4, vol_pts: vec![], src_dur: 0.0,
+            keys: vec![], anim_in: None, anim_out: None, anim_loop: None, alpha: false,
         }
     }
 }
@@ -132,12 +165,32 @@ pub struct RenderRequest {
     pub global_fade: f64,
     pub clips: Vec<RClip>,
     pub overlays: Vec<ROverlay>,
+    pub visualizer: Option<RVis>,
+}
+
+/// Bars or a wave that move with the music.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RVis {
+    pub style: String, // bars | wave
+    pub color: String, // #rrggbb
+    pub x: f64,        // centre, % of the width
+    pub y: f64,        // centre, % of the height
+    pub w: f64,        // % of the width
+    pub h: f64,        // % of the height
+    pub opacity: f64,
+    pub bars: u32,
+}
+impl Default for RVis {
+    fn default() -> Self {
+        RVis { style: "bars".into(), color: "#ffd54a".into(), x: 50.0, y: 88.0, w: 80.0, h: 14.0, opacity: 0.85, bars: 48 }
+    }
 }
 impl Default for RenderRequest {
     fn default() -> Self {
         RenderRequest {
             id: String::new(), name: String::new(), output: String::new(), width: 1920, height: 1080, fps: 30, start: 0.0, end: 0.0,
-            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![],
+            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None,
         }
     }
 }
@@ -205,15 +258,16 @@ fn norm_chain(w: u32, h: u32, fps: u32, c: &RClip, tag: &str) -> String {
         "scale={zw}:{zh}:force_original_aspect_ratio=decrease,crop='min(iw,{w})':'min(ih,{h})':'(iw-ow)*{px}':'(ih-oh)*{py}'",
         px = n(px), py = n(py)
     );
+    let (pre, bars) = if c.alpha { ("format=rgba,", "black@0") } else { ("", "black") };
     match c.fit.as_str() {
-        "contain" => format!("fps={fps},{fit_in},pad={w}:{h}:'(ow-iw)*{px}':'(oh-ih)*{py}':color=black,setsar=1", px = n(px), py = n(py)),
+        "contain" => format!("fps={fps},{pre}{fit_in},pad={w}:{h}:'(ow-iw)*{px}':'(oh-ih)*{py}':color={bars},setsar=1", px = n(px), py = n(py)),
         "blur" => format!(
             "fps={fps},split[{tag}a][{tag}b];[{tag}a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},gblur=sigma=30,eq=brightness=-0.08,setsar=1[{tag}bg];\
              [{tag}b]{fit_in},setsar=1[{tag}fg];[{tag}bg][{tag}fg]overlay=x='(W-w)*{px}':y='(H-h)*{py}',setsar=1",
             px = n(px), py = n(py)
         ),
         _ => format!(
-            "fps={fps},scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{h}:'(iw-ow)*{px}':'(ih-oh)*{py}',setsar=1",
+            "fps={fps},{pre}scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={w}:{h}:'(iw-ow)*{px}':'(ih-oh)*{py}',setsar=1",
             px = n(px), py = n(py)
         ),
     }
@@ -315,6 +369,391 @@ pub fn encoder_args(enc: &str, crf: u32, still: bool) -> Vec<String> {
     }
 }
 
+/// How a transition looks when there is no clip before it to mix with (same rule as engine.ts loneKind).
+fn lone_kind(k: &str) -> &'static str {
+    match k {
+        "black" | "fade" | "iris" | "box" => "black",
+        "white" | "flash" | "glow" | "leak-warm" | "leak-cool" => "white",
+        _ => {
+            let dir = k.rsplit('-').next().unwrap_or("");
+            if (k.starts_with("push-") || k.starts_with("slide-") || k.starts_with("whip-")) && ["left", "right", "up", "down"].contains(&dir) {
+                match dir { "left" => "left", "right" => "right", "up" => "up", _ => "down" }
+            } else {
+                "alpha"
+            }
+        }
+    }
+}
+
+fn is_mask(k: &str) -> bool {
+    matches!(k, "heart" | "diamond" | "star")
+}
+
+/// FFmpeg's own cross-fade for a transition id, when it has one.
+fn xfade_name(k: &str) -> Option<&'static str> {
+    Some(match k {
+        "cross" | "dissolve" => "fade",
+        "film" | "luma" => "fadeslow",
+        "black" | "fade" => "fadeblack",
+        "white" => "fadewhite",
+        "grey" => "fadegrays",
+        "quick" => "fadefast",
+        "dither" => "dissolve",
+        "push-left" => "slideleft",
+        "push-right" => "slideright",
+        "push-up" => "slideup",
+        "push-down" => "slidedown",
+        "slide-left" => "coverleft",
+        "slide-right" => "coverright",
+        "slide-up" => "coverup",
+        "slide-down" => "coverdown",
+        "reveal-left" => "revealleft",
+        "reveal-right" => "revealright",
+        "wipe-left" => "wipeleft",
+        "wipe-right" => "wiperight",
+        "wipe-up" => "wipeup",
+        "wipe-down" => "wipedown",
+        "soft-left" => "smoothleft",
+        "soft-right" => "smoothright",
+        "diag-tl" => "diagbr",
+        "diag-br" => "diagtl",
+        "clock" => "radial",
+        "circle-open" => "circleopen",
+        "circle-close" => "circleclose",
+        "iris" => "circlecrop",
+        "box" => "rectcrop",
+        "doors-open" => "vertopen",
+        "doors-close" => "vertclose",
+        "zoom-in" => "zoomin",
+        "pixelate" => "pixelize",
+        "slices" => "hrslice",
+        "wind" => "hrwind",
+        "squeeze" => "squeezev",
+        "flip" => "squeezeh",
+        _ => return None,
+    })
+}
+
+/// Fades and slides at the edges of a clip that is not mixed with a neighbour. Returns the filter
+/// chain (starting with the pixel format) and the overlay x/y offsets.
+fn edge_fx(tin: Option<&RTransition>, tout: Option<&RTransition>, len: f64, start: f64, w: u32, h: u32, keep_alpha: bool) -> (String, (String, String)) {
+    let alpha = keep_alpha || tin.map_or(false, |t| lone_kind(&t.kind) == "alpha") || tout.map_or(false, |t| t.kind == "dissolve");
+    let mut s = if alpha { ",format=yuva420p".to_string() } else { ",format=yuv420p".to_string() };
+    let mut xy = ("0".to_string(), "0".to_string());
+    if let Some(t) = tin {
+        let d = t.duration.min(len);
+        match lone_kind(&t.kind) {
+            "black" => s += &format!(",fade=t=in:st=0:d={}:color=black", n(d)),
+            "white" => s += &format!(",fade=t=in:st=0:d={}:color=white", n(d)),
+            "alpha" => s += &format!(",fade=t=in:st=0:d={}:alpha=1", n(d)),
+            dir => {
+                let dist = if dir == "left" || dir == "right" { w as f64 } else { h as f64 };
+                xy = slide_xy(dir, dist, start, d);
+            }
+        }
+    }
+    if let Some(t) = tout {
+        let d = t.duration.min(len);
+        s += &match t.kind.as_str() {
+            "dissolve" => format!(",fade=t=out:st={}:d={}:alpha=1", n(len - d), n(d)),
+            "flash" => format!(",fade=t=out:st={}:d={}:color=white", n(len - d), n(d)),
+            _ => format!(",fade=t=out:st={}:d={}:color=black", n(len - d), n(d)),
+        };
+    }
+    (s, xy)
+}
+
+/// Overlay position: picture-in-picture boxes are centred on (box_x, box_y).
+fn place(c: &RClip, xy: (String, String), w: u32, h: u32) -> (String, String) {
+    if !c.pip {
+        return xy;
+    }
+    let cx = format!("{}-overlay_w/2", n(w as f64 * c.box_x));
+    let cy = format!("{}-overlay_h/2", n(h as f64 * c.box_y));
+    (if xy.0 == "0" { cx } else { format!("{cx}+{}", xy.0) }, if xy.1 == "0" { cy } else { format!("{cy}+{}", xy.1) })
+}
+
+/// Mixes the tail of one clip ([a], `d` seconds) with the head of the next ([b], `d` seconds) into [out].
+/// Both keep playing. Uses FFmpeg's cross-fades where they exist, otherwise short chains of fast filters
+/// (per-pixel expressions are far too slow at 1080p). `frames` is an input of editor-drawn frames.
+fn mix_chain(kind: &str, d: f64, a: &str, b: &str, out: &str, w: u32, h: u32, fps: u32, frames: Option<usize>) -> Vec<String> {
+    let dd = n(d);
+    let at = |q: f64| n(d * q);
+    let p = format!("clip(t/{dd},0,1)");
+    let pi = format!("clip(it/{dd},0,1)"); // zoompan uses `it` for time
+    let sm = |v: &str| format!("({v}*{v}*(3-2*{v}))");
+    let crossb = |st: f64, len: f64| format!("format=yuva420p,fade=t=in:st={}:d={}:alpha=1", at(st), at(len));
+    let zp = |z: String| format!("zoompan=z='{z}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={w}x{h}:fps={fps},setsar=1");
+    let tag = out;
+    let mut v: Vec<String> = vec![];
+    match kind {
+        "zoom-thru" => {
+            v.push(format!("[{a}]{}[{tag}a]", zp(format!("1+2*pow({pi},2)"))));
+            v.push(format!("[{b}]{},{}[{tag}b]", zp(format!("1+2*pow(1-{pi},2)")), crossb(0.4, 0.2)));
+            v.push(format!("[{tag}a][{tag}b]overlay=eof_action=pass,format=yuv420p[{out}]"));
+        }
+        "spin" => {
+            let e = sm(&pi);
+            let et = sm(&p);
+            v.push(format!("[{a}]{},rotate=a='PI*{et}':c=black[{tag}a]", zp(format!("1+0.6*{e}"))));
+            v.push(format!("[{b}]{},rotate=a='-PI*(1-{et})':c=black,{}[{tag}b]", zp(format!("1.6-0.6*{e}")), crossb(0.4, 0.2)));
+            v.push(format!("[{tag}a][{tag}b]overlay=eof_action=pass,format=yuv420p[{out}]"));
+        }
+        k if k.starts_with("whip-") => {
+            let (dx, dy): (f64, f64) = match k { "whip-left" => (1.0, 0.0), "whip-right" => (-1.0, 0.0), "whip-up" => (0.0, 1.0), _ => (0.0, -1.0) };
+            let e = format!("(pow({p},3)*({p}*({p}*6-15)+10))");
+            let r = ((if dx != 0.0 { w } else { h }) as f64 * 0.05).round().clamp(2.0, 1000.0) as u32;
+            let bl = if dx != 0.0 { format!("avgblur=sizeX={r}:sizeY=1") } else { format!("avgblur=sizeX=1:sizeY={r}") };
+            let en = format!("enable='between(t,{},{})'", at(0.2), at(0.8));
+            v.push(format!("[{a}]{bl}:{en}[{tag}a]"));
+            v.push(format!("[{b}]{bl}:{en}[{tag}b]"));
+            v.push(format!("color=c=black:s={w}x{h}:r={fps}:d={dd},format=yuv420p[{tag}k]"));
+            let (ax, ay) = (format!("{}*{e}", n(-dx * w as f64)), format!("{}*{e}", n(-dy * h as f64)));
+            let (bx, by) = (format!("{}*(1-{e})", n(dx * w as f64)), format!("{}*(1-{e})", n(dy * h as f64)));
+            v.push(format!("[{tag}k][{tag}a]overlay=x='{ax}':y='{ay}':eof_action=pass[{tag}m]"));
+            v.push(format!("[{tag}m][{tag}b]overlay=x='{bx}':y='{by}':eof_action=pass,format=yuv420p[{out}]"));
+        }
+        "blur" => {
+            let sg = n((w as f64 * 0.03).max(2.0));
+            v.push(format!("[{a}]split[{tag}a1][{tag}a2]"));
+            v.push(format!("[{tag}a2]gblur=sigma={sg},format=yuva420p,fade=t=in:st=0:d={}:alpha=1[{tag}a3]", at(0.5)));
+            v.push(format!("[{tag}a1][{tag}a3]overlay=eof_action=pass[{tag}a]"));
+            v.push(format!("[{b}]split[{tag}b1][{tag}b2]"));
+            v.push(format!("[{tag}b2]gblur=sigma={sg},format=yuva420p,fade=t=out:st={}:d={}:alpha=1[{tag}b3]", at(0.5), at(0.5)));
+            v.push(format!("[{tag}b1][{tag}b3]overlay=eof_action=pass,{}[{tag}b]", crossb(0.4, 0.2)));
+            v.push(format!("[{tag}a][{tag}b]overlay=eof_action=pass,format=yuv420p[{out}]"));
+        }
+        "shake" | "glitch" => {
+            let (sw, sh) = (((w as f64 * 1.12) / 2.0).round() as u32 * 2, ((h as f64 * 1.12) / 2.0).round() as u32 * 2);
+            let k = format!("sin(PI*{p})");
+            let (x, y) = if kind == "shake" {
+                (format!("(iw-ow)/2+iw*0.035*sin(t/{dd}*150)*{k}"), format!("(ih-oh)/2+ih*0.035*cos(t/{dd}*122)*{k}"))
+            } else {
+                (format!("(iw-ow)/2+iw*0.05*sin(floor(t/{dd}*24)*12.9898)*{k}"), "(ih-oh)/2".to_string())
+            };
+            let rgb = if kind == "glitch" {
+                let px = ((w as f64) * 0.012).round().max(1.0);
+                format!(",rgbashift=rh=-{px}:bh={px}:enable='between(t,{},{})'", at(0.3), at(0.7))
+            } else {
+                String::new()
+            };
+            for (s, l) in [(a, "a"), (b, "b")] {
+                v.push(format!("[{s}]scale={sw}:{sh},crop={w}:{h}:x='{x}':y='{y}'{rgb},format=yuv420p,setsar=1[{tag}{l}]"));
+            }
+            v.push(format!("[{tag}a][{tag}b]overlay=enable='gte(t,{})':eof_action=pass,format=yuv420p[{out}]", at(0.5)));
+        }
+        "flash" | "glow" => {
+            let (st, len, col, peak) = if kind == "flash" { (0.45, 0.1, "white", 1.0) } else { (0.3, 0.4, "0xfff3d6", 0.55) };
+            v.push(format!("[{b}]{}[{tag}b]", crossb(st, len)));
+            v.push(format!("[{a}][{tag}b]overlay=eof_action=pass[{tag}m]"));
+            let (i0, il, o0, ol) = if kind == "flash" { (0.15, 0.35, 0.5, 0.35) } else { (0.0, 0.5, 0.5, 0.5) };
+            v.push(format!(
+                "color=c={col}:s={w}x{h}:r={fps}:d={dd},format=rgba,colorchannelmixer=aa={},fade=t=in:st={}:d={}:alpha=1,fade=t=out:st={}:d={}:alpha=1[{tag}w]",
+                n(peak), at(i0), at(il), at(o0), at(ol)
+            ));
+            v.push(format!("[{tag}m][{tag}w]overlay=eof_action=pass,format=yuv420p[{out}]"));
+        }
+        "leak-warm" | "leak-cool" => {
+            v.push(format!("[{b}]{}[{tag}b]", crossb(0.3, 0.4)));
+            if let Some(fi) = frames {
+                v.push(format!("[{a}][{tag}b]overlay=eof_action=pass[{tag}m]"));
+                v.push(format!("[{fi}:v]scale={w}:{h},format=rgba,setpts=PTS-STARTPTS,fps={fps},trim=duration={dd}[{tag}l]"));
+                v.push(format!("[{tag}m][{tag}l]overlay=eof_action=repeat,format=yuv420p[{out}]"));
+            } else {
+                v.push(format!("[{a}][{tag}b]overlay=eof_action=pass,format=yuv420p[{out}]"));
+            }
+        }
+        k if is_mask(k) && frames.is_some() => {
+            let fi = frames.unwrap();
+            v.push(format!("[{fi}:v]scale={w}:{h},format=gray,setpts=PTS-STARTPTS,fps={fps},trim=duration={dd}[{tag}k]"));
+            v.push(format!("[{b}][{tag}k]alphamerge[{tag}b]"));
+            v.push(format!("[{a}][{tag}b]overlay=eof_action=pass,format=yuv420p[{out}]"));
+        }
+        k => {
+            let name = xfade_name(k).unwrap_or(if is_mask(k) { "circleopen" } else { "fade" });
+            v.push(format!("[{a}][{b}]xfade=transition={name}:duration={dd}:offset=0,format=yuv420p[{out}]"));
+        }
+    }
+    v
+}
+
+/* ------------------------------------------------------------------ motion
+   Keyframes and picture animations. Same formulas as src/app/core/motion.ts (keep in step). */
+
+fn has_motion(c: &RClip) -> bool {
+    !c.keys.is_empty() || c.anim_in.as_ref().map_or(false, |a| a.dur > 0.01) || c.anim_out.as_ref().map_or(false, |a| a.dur > 0.01) || c.anim_loop.is_some()
+}
+
+fn sorted_keys(c: &RClip) -> Vec<RKey> {
+    let mut k = c.keys.clone();
+    k.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+    k
+}
+
+/// Expression of one keyframe value in `tv` (smooth between keys).
+fn key_expr(keys: &[RKey], f: fn(&RKey) -> f64, tv: &str) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let n_ = keys.len();
+    let mut e = n(f(&keys[n_ - 1]));
+    for i in (1..n_).rev() {
+        let (a, b) = (&keys[i - 1], &keys[i]);
+        let (va, vb) = (f(a), f(b));
+        if (va - vb).abs() < 1e-9 {
+            e = format!("if(lt({tv},{}),{},{e})", n(b.t), n(va));
+            continue;
+        }
+        let u = format!("clip(({tv}-{})/{},0,1)", n(a.t), n((b.t - a.t).max(1e-6)));
+        e = format!("if(lt({tv},{}),{}+({})*{u}*{u}*(3-2*{u}),{e})", n(b.t), n(va), n(vb - va));
+    }
+    format!("if(lt({tv},{}),{},{e})", n(keys[0].t), n(f(&keys[0])))
+}
+
+/// (size, move x [part of width], move y [part of height], turn [radians]) as expressions in `tv`.
+fn motion_exprs(c: &RClip, tv: &str, len: f64) -> (String, String, String, String) {
+    let k = sorted_keys(c);
+    let mut s: Vec<String> = vec![];
+    let mut x: Vec<String> = vec![];
+    let mut y: Vec<String> = vec![];
+    let mut r: Vec<String> = vec![];
+    if !k.is_empty() {
+        s.push(key_expr(&k, |k| k.s, tv));
+        x.push(format!("({})/100", key_expr(&k, |k| k.x, tv)));
+        y.push(format!("({})/100", key_expr(&k, |k| k.y, tv)));
+        r.push(format!("({})*PI/180", key_expr(&k, |k| k.r, tv)));
+    }
+    if let Some(a) = c.anim_in.as_ref().filter(|a| a.dur > 0.01) {
+        let p = format!("clip({tv}/{},0,1)", n(a.dur));
+        let e = format!("(1-pow(1-{p},3))");
+        match a.kind.as_str() {
+            "zoom-in" => s.push(format!("(0.3+0.7*{e})")),
+            "zoom-out" => s.push(format!("(1.6-0.6*{e})")),
+            "slide-left" => x.push(format!("(1-{e})")),
+            "slide-right" => x.push(format!("(-(1-{e}))")),
+            "slide-up" => y.push(format!("(1-{e})")),
+            "slide-down" => y.push(format!("(-(1-{e}))")),
+            "rotate" => { r.push(format!("(-(1-{e})*PI/2)")); s.push(format!("(0.5+0.5*{e})")); }
+            "bounce" => s.push(format!("(1+2.70158*pow({p}-1,3)+1.70158*pow({p}-1,2))")),
+            _ => {}
+        }
+    }
+    if let Some(a) = c.anim_out.as_ref().filter(|a| a.dur > 0.01) {
+        let q = format!("clip(({tv}-{})/{},0,1)", n(len - a.dur), n(a.dur));
+        let e = format!("pow({q},3)");
+        match a.kind.as_str() {
+            "zoom-in" => s.push(format!("(1+0.6*{e})")),
+            "zoom-out" => s.push(format!("(1-0.7*{e})")),
+            "slide-left" => x.push(format!("(-{e})")),
+            "slide-right" => x.push(e.clone()),
+            "slide-up" => y.push(format!("(-{e})")),
+            "slide-down" => y.push(e.clone()),
+            "rotate" => { r.push(format!("({e}*PI/2)")); s.push(format!("(1-0.5*{e})")); }
+            "bounce" => s.push(format!("(1-(2.70158*pow({q},3)-1.70158*pow({q},2)))")),
+            _ => {}
+        }
+    }
+    if let Some(a) = &c.anim_loop {
+        match a.kind.as_str() {
+            "kenburns" => s.push(format!("(1+0.15*clip({tv}/{},0,1))", n(len.max(0.1)))),
+            "pulse" => s.push(format!("(1+0.04*sin(2*PI*{tv}/1.2))")),
+            "heartbeat" => s.push(format!("(1+0.06*pow(max(0,sin(2*PI*{tv}/0.9)),8))")),
+            "float" => y.push(format!("(0.015*sin(2*PI*{tv}/3))")),
+            "swing" => r.push(format!("(0.06*sin(2*PI*{tv}/2.4))")),
+            "shake" => { x.push(format!("(0.006*sin({tv}*37))")); y.push(format!("(0.006*cos({tv}*29))")); }
+            "spin" => r.push(format!("(2*PI*{tv}/6)")),
+            _ => {}
+        }
+    }
+    let j = |v: Vec<String>, op: &str, zero: &str| if v.is_empty() { zero.to_string() } else { format!("({})", v.join(op)) };
+    (format!("max(0,{})", j(s, "*", "1")), j(x, "+", "0"), j(y, "+", "0"), j(r, "+", "0"))
+}
+
+/// Opacity at tau (numbers: the export sends it as timed commands).
+fn alpha_at(c: &RClip, tau: f64, len: f64) -> f64 {
+    let cl = |v: f64| v.clamp(0.0, 1.0);
+    let k = sorted_keys(c);
+    let mut a = if k.is_empty() {
+        1.0
+    } else if tau <= k[0].t {
+        k[0].a
+    } else {
+        let mut v = k[k.len() - 1].a;
+        for i in 1..k.len() {
+            if tau <= k[i].t {
+                let u = cl((tau - k[i - 1].t) / (k[i].t - k[i - 1].t).max(1e-6));
+                v = k[i - 1].a + (k[i].a - k[i - 1].a) * u * u * (3.0 - 2.0 * u);
+                break;
+            }
+        }
+        v
+    };
+    if let Some(ai) = c.anim_in.as_ref().filter(|a| a.dur > 0.01) {
+        let p = cl(tau / ai.dur);
+        let e = 1.0 - (1.0 - p).powi(3);
+        match ai.kind.as_str() {
+            "fade" | "zoom-in" | "zoom-out" | "rotate" => a *= e,
+            "bounce" => a *= cl(p * 4.0),
+            _ => {}
+        }
+    }
+    if let Some(ao) = c.anim_out.as_ref().filter(|a| a.dur > 0.01) {
+        let q = cl((tau - (len - ao.dur)) / ao.dur);
+        let e = q * q * q;
+        match ao.kind.as_str() {
+            "fade" | "zoom-in" | "zoom-out" | "rotate" => a *= 1.0 - e,
+            "bounce" => a *= 1.0 - cl((q - 0.75) * 4.0),
+            _ => {}
+        }
+    }
+    cl(a)
+}
+
+/// Timed commands that set the picture's opacity while it changes (none when it stays fully shown).
+fn alpha_cmds(c: &RClip, len: f64, until: f64, fps: u32, target: &str) -> String {
+    let step = 1.0 / fps.max(1) as f64;
+    let mut cmds: Vec<String> = vec![];
+    let mut last = -1.0f64;
+    let mut t = 0.0;
+    while t < until + 1e-9 && cmds.len() < 20000 {
+        let a = alpha_at(c, t, len);
+        if (a - last).abs() > 0.004 || (a == 0.0 && last != 0.0) || (a == 1.0 && last != 1.0) {
+            cmds.push(format!("{} {target} aa {}", n(t), n(a)));
+            last = a;
+        }
+        t += step;
+    }
+    if cmds.len() == 1 && last >= 0.999 {
+        return String::new();
+    }
+    cmds.join(";")
+}
+
+/// Filters that move a frame of size pw x ph about its centre (perspective keeps the frame size;
+/// the picture must have a clear border so what is uncovered stays see-through).
+/// `with_xy`: also move it by the motion offset (full-frame pictures); picture-in-picture boxes move by
+/// the overlay position instead.
+fn motion_filter(c: &RClip, w: u32, h: u32, fps: u32, len: f64, with_xy: bool) -> String {
+    let tv = format!("(in/{fps})");
+    let (s, x, y, r) = motion_exprs(c, &tv, len);
+    let (ox, oy) = if with_xy { (format!("+{x}*{w}"), format!("+{y}*{h}")) } else { (String::new(), String::new()) };
+    // corners of the frame, about its centre (W, H: the frame size inside the filter)
+    let corner = |u: &str, v: &str| {
+        (
+            format!("W/2{ox}+{s}*(({u})*cos({r})-({v})*sin({r}))"),
+            format!("H/2{oy}+{s}*(({u})*sin({r})+({v})*cos({r}))"),
+        )
+    };
+    let c0 = corner("-W/2", "-H/2");
+    let c1 = corner("W/2", "-H/2");
+    let c2 = corner("-W/2", "H/2");
+    let c3 = corner("W/2", "H/2");
+    format!(
+        "perspective=sense=destination:eval=frame:x0='{}':y0='{}':x1='{}':y1='{}':x2='{}':y2='{}':x3='{}':y3='{}'",
+        c0.0, c0.1, c1.0, c1.1, c2.0, c2.1, c3.0, c3.1
+    )
+}
+
 pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
     let (w, h, fps) = (req.width & !1, req.height & !1, req.fps.clamp(1, 120));
     if w < 16 || h < 16 {
@@ -336,48 +775,80 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
     let mut vids: Vec<(usize, &RClip)> = clips.iter().enumerate().filter(|(_, c)| c.kind != "audio").collect();
     vids.sort_by(|a, b| (a.1.layer, a.1.start).partial_cmp(&(b.1.layer, b.1.start)).unwrap());
     let mut first_input: std::collections::HashMap<usize, usize> = Default::default();
+    let nv = vids.len();
 
-    // how long a clip must be held past its end so that the next clip can dissolve/slide in over it
-    let ext_of = |c: &RClip| -> f64 {
-        let end = c.start + c.length;
-        for (_, o) in &vids {
-            if o.layer == c.layer && (o.start - end).abs() < 0.06 {
-                if let Some(t) = &o.transition_in {
-                    if t.kind != "fade" && t.duration > 0.01 {
-                        return t.duration.min(o.length);
-                    }
-                }
+    // A transition mixes a clip with the clip that ends where it starts on the same layer. The earlier
+    // clip keeps playing (its tail) while the later one comes in (its head): no frozen frame.
+    let mut prev: Vec<Option<usize>> = vec![None; nv];
+    let mut head = vec![0.0f64; nv];
+    let mut tail = vec![0.0f64; nv];
+    for k in 0..nv {
+        let c = vids[k].1;
+        let Some(t) = c.transition_in.as_ref().filter(|t| t.duration > 0.01) else { continue };
+        if c.pip {
+            continue;
+        }
+        let mut best: Option<usize> = None;
+        for j in 0..nv {
+            let o = vids[j].1;
+            if j == k || o.pip || o.layer != c.layer || tail[j] > 0.0 {
+                continue;
+            }
+            if (o.start + o.length - c.start).abs() < 0.06 && best.map_or(true, |b| o.start > vids[b].1.start) {
+                best = Some(j);
             }
         }
-        0.0
-    };
+        if let Some(j) = best {
+            let d = t.duration.min(c.length).min(vids[j].1.length);
+            if d > 0.01 {
+                prev[k] = Some(j);
+                head[k] = d;
+                tail[j] = d;
+            }
+        }
+    }
 
     g.push(format!("color=c=black:s={w}x{h}:r={fps}:d={},format=yuv420p[base]", n(dur)));
     let mut cur = "base".to_string();
     let mut overlay_inputs: Vec<(usize, &ROverlay)> = vec![];
 
-    for (k, (ci, c)) in vids.iter().enumerate() {
-        let ext = ext_of(c);
+    for k in 0..nv {
+        let (ci, c) = vids[k];
+        let (hd, ext) = (head[k], tail[k]);
+        let paired = hd > 0.0 || ext > 0.0;
         let norm = if c.pip {
             let bw = (((w as f64) * c.box_w.clamp(0.05, 1.5)) / 2.0).round().max(4.0) as u32 * 2;
-            format!("fps={fps},scale={bw}:-2,setsar=1")
+            format!("fps={fps},{}scale={bw}:-2,setsar=1", if c.alpha { "format=rgba," } else { "" })
         } else {
             norm_chain(w, h, fps, c, &format!("n{k}"))
         };
         let sp = speed_of(c);
-        let tempo = if (sp - 1.0).abs() > 1e-4 { format!(",setpts=(PTS-STARTPTS)/{}", n(sp)) } else { String::new() };
+        let mut tempo = if (sp - 1.0).abs() > 1e-4 { format!(",setpts=(PTS-STARTPTS)/{}", n(sp)) } else { String::new() };
         let mut chain;
         if c.kind == "image" {
             let idx = add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(c.length + ext + 0.2)], &c.path);
-            first_input.insert(*ci, idx);
+            first_input.insert(ci, idx);
             chain = format!("[{idx}:v]{norm}");
         } else {
-            let region = if c.region > 0.0 { c.region } else { c.length * sp };
-            let total = c.length * sp; // source seconds needed
+            // footage after the out point for the transition into the next clip
+            let mut real = ext;
+            if ext > 0.0 && !c.looped && c.src_dur > 0.0 {
+                let avail = ((c.src_dur - (c.in_point + c.length * sp)) / sp).max(0.0);
+                real = ext.min(avail);
+                if ext - real > 1e-3 {
+                    // not enough footage: slow the last part down instead of freezing it
+                    let s_len = (c.length + real).min((2.5 * (ext - real)).max(1.0));
+                    let f = (s_len + ext - real) / s_len;
+                    let x0 = c.length + real - s_len;
+                    tempo += &format!(",setpts='if(lt(T,{x}),PTS,({x}+(T-{x})*{f})/TB)'", x = n(x0), f = n(f));
+                }
+            }
+            let region = if c.region > 0.0 { c.region } else { (c.length + real) * sp };
+            let total = (c.length + real) * sp; // source seconds needed
             let single = !c.looped || (total <= region - c.lead + 1e-3);
             if single {
                 let idx = add_input(&mut pre, &mut count, &[], &c.path);
-                first_input.insert(*ci, idx);
+                first_input.insert(ci, idx);
                 let st = if c.looped { c.in_point + c.lead } else { c.in_point };
                 chain = format!("[{idx}:v]trim=start={}:duration={},setpts=PTS-STARTPTS{tempo},{norm}", n(st), n(total));
             } else {
@@ -388,7 +859,7 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                     let (s, d) = if first { (c.in_point + c.lead, (region - c.lead).min(remaining)) } else { (c.in_point, region.min(remaining)) };
                     let idx = add_input(&mut pre, &mut count, &[], &c.path);
                     if first {
-                        first_input.insert(*ci, idx);
+                        first_input.insert(ci, idx);
                     }
                     first = false;
                     let lbl = format!("p{k}_{}", labels.len());
@@ -404,51 +875,104 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         if c.darkness > 0.005 {
             chain += &format!(",drawbox=x=0:y=0:w=iw:h=ih:color=black@{}:t=fill", n(c.darkness.clamp(0.0, 0.9)));
         }
-        if ext > 0.0 {
-            chain += &format!(",tpad=stop_mode=clone:stop_duration={}", n(ext));
-        }
-        let tin = c.transition_in.as_ref().filter(|t| t.duration > 0.01);
-        let tout = c.transition_out.as_ref().filter(|t| t.duration > 0.01);
-        let alpha = tin.map_or(false, |t| t.kind == "dissolve") || tout.map_or(false, |t| t.kind == "dissolve");
-        chain += if alpha { ",format=yuva420p" } else { ",format=yuv420p" };
-        let mut xy = ("0".to_string(), "0".to_string());
-        if let Some(t) = tin {
-            let d = t.duration.min(c.length);
-            match t.kind.as_str() {
-                "fade" => chain += &format!(",fade=t=in:st=0:d={}:color=black", n(d)),
-                "flash" => chain += &format!(",fade=t=in:st=0:d={}:color=white", n(d)),
-                "dissolve" => chain += &format!(",fade=t=in:st=0:d={}:alpha=1", n(d)),
-                k if k.starts_with("slide-") => {
-                    let (dir, dist) = match k { "slide-left" => ("left", w as f64), "slide-right" => ("right", w as f64), "slide-up" => ("up", h as f64), _ => ("down", h as f64) };
-                    xy = slide_xy(dir, dist, c.start, d);
-                }
-                _ => {}
-            }
-        }
-        if let Some(t) = tout {
-            let d = t.duration.min(c.length);
-            if t.kind == "dissolve" {
-                chain += &format!(",fade=t=out:st={}:d={}:alpha=1", n(c.length - d), n(d));
-            } else if t.kind == "flash" {
-                chain += &format!(",fade=t=out:st={}:d={}:color=white", n(c.length - d), n(d));
+        // keyframes and picture animations: move, size and turn the picture; opacity by timed commands
+        let moving = has_motion(c);
+        if moving {
+            let mf = motion_filter(c, w, h, fps, c.length, !c.pip);
+            if c.pip {
+                chain += &format!(",format=rgba,pad='ceil(hypot(iw,ih)*1.7/2)*2+4':ow:(ow-iw)/2:(oh-ih)/2:color=black@0,{mf}");
             } else {
-                chain += &format!(",fade=t=out:st={}:d={}:color=black", n(c.length - d), n(d));
+                chain += &format!(",format=rgba,pad=iw+4:ih+4:2:2:color=black@0,{mf},crop={w}:{h}:2:2");
+            }
+            // a named filter: sendcmd would otherwise reach every colorchannelmixer in the graph
+            let target = format!("colorchannelmixer@op{k}");
+            let cmds = alpha_cmds(c, c.length, c.length + ext, fps, &target);
+            if !cmds.is_empty() {
+                chain += &format!(",sendcmd=c='{cmds}',{target}=aa=1");
             }
         }
-        chain += &format!(",setpts=PTS-STARTPTS+{}/TB[v{k}]", n(c.start));
-        g.push(chain);
-        let next = format!("b{k}");
-        if c.pip {
-            // the box is centred on (box_x, box_y)
-            let cx = format!("{}-overlay_w/2", n(w as f64 * c.box_x));
-            let cy = format!("{}-overlay_h/2", n(h as f64 * c.box_y));
-            xy = (if xy.0 == "0" { cx } else { format!("{cx}+{}", xy.0) }, if xy.1 == "0" { cy } else { format!("{cy}+{}", xy.1) });
+        let tin = if hd > 0.0 { None } else { c.transition_in.as_ref().filter(|t| t.duration > 0.01) };
+        let tout = if ext > 0.0 { None } else { c.transition_out.as_ref().filter(|t| t.duration > 0.01) };
+
+        if !paired {
+            let (fx, xy0) = edge_fx(tin, tout, c.length, c.start, w, h, moving || c.alpha);
+            chain += &fx;
+            chain += &format!(",setpts=PTS-STARTPTS+{}/TB[v{k}]", n(c.start));
+            g.push(chain);
+            let mut xy = place(c, xy0, w, h);
+            if moving && c.pip {
+                // a moving picture-in-picture box: its offset follows the motion (main time t)
+                let tv = format!("(t-{})", n(c.start));
+                let (_, mx, my, _) = motion_exprs(c, &tv, c.length);
+                xy = (format!("{}+{mx}*{w}", xy.0), format!("{}+{my}*{h}", xy.1));
+            }
+            let next = format!("b{k}");
+            g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='between(t,{},{})':eof_action=pass[{next}]", xy.0, xy.1, n(c.start), n(c.start + c.length)));
+            cur = next;
+            continue;
         }
-        g.push(format!(
-            "[{cur}][v{k}]overlay=x='{}':y='{}':enable='between(t,{},{})':eof_action=pass[{next}]",
-            xy.0, xy.1, n(c.start), n(c.start + c.length + ext)
-        ));
-        cur = next;
+
+        // the whole stream (clip + tail), then split into head | body | tail
+        chain += &format!(",tpad=stop_mode=clone:stop_duration=0.25,trim=duration={},setpts=PTS-STARTPTS,format=yuv420p", n(c.length + ext));
+        let body_len = c.length - hd;
+        let has_body = body_len > 0.02;
+        let mut outs = vec![];
+        if hd > 0.0 { outs.push(format!("h{k}")); }
+        if has_body { outs.push(format!("y{k}")); }
+        if ext > 0.0 { outs.push(format!("t{k}")); }
+        let labels: String = outs.iter().map(|l| format!("[{l}]")).collect();
+        if outs.len() > 1 { chain += &format!(",split={}{labels}", outs.len()); } else { chain += &labels; }
+        g.push(chain);
+        if hd > 0.0 {
+            g.push(format!("[h{k}]trim=duration={},setpts=PTS-STARTPTS[hd{k}]", n(hd)));
+        }
+        if ext > 0.0 {
+            g.push(format!("[t{k}]trim=start={}:duration={},setpts=PTS-STARTPTS[tl{k}]", n(c.length), n(ext)));
+        }
+        if let Some(j) = prev[k] {
+            let kind = c.transition_in.as_ref().map(|t| t.kind.clone()).unwrap_or_default();
+            let frames = c.transition_in.as_ref().map(|t| t.frames.clone()).unwrap_or_default();
+            let fidx = if !frames.is_empty() && (is_mask(&kind) || kind.starts_with("leak")) {
+                Some(add_input(&mut pre, &mut count, &["-f".into(), "concat".into(), "-safe".into(), "0".into()], &frames))
+            } else {
+                None
+            };
+            g.extend(mix_chain(&kind, hd, &format!("tl{j}"), &format!("hd{k}"), &format!("mx{k}"), w, h, fps, fidx));
+            g.push(format!("[mx{k}]setpts=PTS-STARTPTS+{}/TB[mv{k}]", n(c.start)));
+            let next = format!("m{k}");
+            g.push(format!("[{cur}][mv{k}]overlay=enable='between(t,{},{})':eof_action=pass[{next}]", n(c.start), n(c.start + hd)));
+            cur = next;
+        }
+        if has_body {
+            let (fx, xy0) = edge_fx(tin, tout, body_len, c.start + hd, w, h, false);
+            g.push(format!("[y{k}]trim=start={}:duration={},setpts=PTS-STARTPTS{fx},setpts=PTS-STARTPTS+{}/TB[v{k}]", n(hd), n(body_len), n(c.start + hd)));
+            let next = format!("b{k}");
+            g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='between(t,{},{})':eof_action=pass[{next}]", xy0.0, xy0.1, n(c.start + hd), n(c.start + c.length)));
+            cur = next;
+        }
+    }
+
+    // ---- music visualizer (made from the final sound below), under the text ----
+    let vis = if req.still { None } else { req.visualizer.as_ref() };
+    if let Some(v) = vis {
+        let (vw, vh) = (((w as f64 * v.w.clamp(5.0, 100.0) / 100.0) / 2.0).round() as u32 * 2, ((h as f64 * v.h.clamp(2.0, 100.0) / 100.0) / 2.0).round() as u32 * 2);
+        let col = format!("0x{}", v.color.trim_start_matches('#'));
+        let op = n(v.opacity.clamp(0.0, 1.0));
+        let draw = if v.style == "wave" {
+            format!("showwaves=s={vw}x{vh}:mode=cline:rate={fps}:colors={col}:scale=sqrt:draw=full,format=rgba")
+        } else {
+            let nb = v.bars.clamp(8, 128);
+            let gap = ((vw as f64 / nb as f64) * 0.25).round().max(1.0);
+            format!(
+                "showfreqs=s={nb}x{vh}:mode=bar:ascale=log:fscale=log:win_size=2048:rate={fps}:colors={col}:cmode=combined:averaging=2,format=rgba,scale={vw}:{vh}:flags=neighbor,\
+                 drawgrid=w={}:h={vh}:t={}:c=0x00000000:replace=1",
+                n(vw as f64 / nb as f64), n(gap)
+            )
+        };
+        g.push(format!("[avz]aformat=channel_layouts=mono,{draw},colorchannelmixer=aa={op},setpts=PTS-STARTPTS[vz]"));
+        let (x, y) = (n(w as f64 * v.x / 100.0 - vw as f64 / 2.0), n(h as f64 * v.y / 100.0 - vh as f64 / 2.0));
+        g.push(format!("[{cur}][vz]overlay=x={x}:y={y}:eof_action=pass[vzo]"));
+        cur = "vzo".into();
     }
 
     // ---- overlay images (lyrics, logo, cards) ----
@@ -550,7 +1074,11 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         if gf > 0.05 {
             aend += &format!(",afade=t=in:st=0:d={},afade=t=out:st={}:d={}", n(gf), n(dur - gf), n(gf));
         }
-        g.push(format!("{aend}[aout]"));
+        if vis.is_some() {
+            g.push(format!("{aend},asplit=2[aout][avz]"));
+        } else {
+            g.push(format!("{aend}[aout]"));
+        }
     }
 
     let mut post: Vec<String> = vec!["-map".into(), "[vout]".into()];
@@ -669,7 +1197,7 @@ mod tests {
         let mut c = clip("video", "a.mp4", 0, 10.0, 10.0);
         c.in_point = 2.0;
         c.fade_in = 1.0;
-        c.transition_in = Some(RTransition { kind: "fade".into(), duration: 1.0 });
+        c.transition_in = Some(RTransition { kind: "fade".into(), duration: 1.0, frames: String::new() });
         let o = clip_to_range(&c, 12.0, 25.0).unwrap();
         assert!((o.start - 0.0).abs() < 1e-9);
         assert!((o.length - 8.0).abs() < 1e-9);
@@ -695,13 +1223,169 @@ mod tests {
         a.looped = true;
         a.region = 10.0;
         let mut b = clip("video", "b.mp4", 0, 25.0, 5.0);
-        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.5 });
+        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.5, frames: String::new() });
         let req = RenderRequest { width: 1280, height: 720, fps: 30, end: 30.0, output: "o.mp4".into(), clips: vec![a, b], ..Default::default() };
         let p = build_plan(&req).unwrap();
         assert_eq!(p.pre.iter().filter(|x| x.as_str() == "a.mp4").count(), 3);
         assert!(p.graph.contains("concat=n=3"));
-        assert!(p.graph.contains("tpad=stop_mode=clone:stop_duration=1.5"));
-        assert!(p.graph.contains("fade=t=in:st=0:d=1.5:alpha=1"));
+        // no frozen frame: a keeps playing 1.5 s past its end and the two are cross-faded
+        assert!(!p.graph.contains("stop_duration=1.5"));
+        assert!(p.graph.contains("[t0]trim=start=25:duration=1.5"));
+        assert!(p.graph.contains("[tl0][hd1]xfade=transition=fade:duration=1.5:offset=0"));
+        assert!(p.graph.contains("enable='between(t,25,26.5)'"));
+    }
+
+    #[test]
+    fn short_footage_slows_down_instead_of_freezing() {
+        let mut a = clip("video", "a.mp4", 0, 0.0, 4.0);
+        a.src_dur = 4.2; // only 0.2 s after the out point
+        let mut b = clip("video", "b.mp4", 0, 4.0, 4.0);
+        b.transition_in = Some(RTransition { kind: "zoom-thru".into(), duration: 1.0, frames: String::new() });
+        let req = RenderRequest { width: 640, height: 360, fps: 25, end: 8.0, output: "o.mp4".into(), clips: vec![a, b], ..Default::default() };
+        let p = build_plan(&req).unwrap();
+        assert!(p.graph.contains("trim=start=0:duration=4.2,setpts=PTS-STARTPTS,setpts='if(lt(T,2.2),PTS,(2.2+(T-2.2)*1.4)/TB)'"), "{}", p.graph);
+        assert!(p.graph.contains("zoompan"));
+    }
+
+    #[test]
+    fn lone_transition_comes_in_from_black_or_the_side() {
+        let mut b = clip("video", "b.mp4", 0, 1.0, 4.0);
+        b.transition_in = Some(RTransition { kind: "whip-left".into(), duration: 1.0, frames: String::new() });
+        let req = RenderRequest { width: 640, height: 360, fps: 25, end: 5.0, output: "o.mp4".into(), clips: vec![b], ..Default::default() };
+        let p = build_plan(&req).unwrap();
+        assert!(p.graph.contains("overlay=x='640*pow(1-clip((t-1)/1,0,1),3)'"), "{}", p.graph);
+    }
+
+    #[test]
+    fn real_render_keyframes_and_picture_animations() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-mo-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:duration=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("a.mp4")]);
+        ff(&["-f", "lavfi", "-i", "smptebars=size=400x300", "-frames:v", "1", &p("pic.png")]);
+        let mut bg = clip("video", &p("a.mp4"), 0, 0.0, 3.0);
+        bg.anim_loop = Some(RAnim { kind: "kenburns".into(), dur: 0.0 });
+        bg.anim_in = Some(RAnim { kind: "zoom-in".into(), dur: 0.6 });
+        let mut pip = clip("image", &p("pic.png"), 1, 0.5, 2.5);
+        pip.pip = true; pip.box_x = 0.3; pip.box_y = 0.5; pip.box_w = 0.3;
+        pip.keys = vec![RKey { t: 0.0, s: 1.0, x: 0.0, y: 0.0, r: 0.0, a: 1.0 }, RKey { t: 2.0, s: 1.4, x: 40.0, y: -10.0, r: 45.0, a: 0.4 }];
+        pip.anim_out = Some(RAnim { kind: "fade".into(), dur: 0.4 });
+        let req = RenderRequest { id: "mo".into(), output: p("o.mp4"), width: 320, height: 180, fps: 25, end: 3.0, clips: vec![bg, pip], ..Default::default() };
+        let plan = build_plan(&req).unwrap();
+        assert!(plan.graph.contains("perspective=sense=destination:eval=frame"));
+        assert!(plan.graph.contains("sendcmd=c='0 colorchannelmixer@op1 aa 1;"), "{}", plan.graph);
+        run(&req, &d).unwrap_or_else(|e| panic!("{e}"));
+        let j = probe_json(&p("o.mp4"));
+        let dur: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();
+        assert!((dur - 3.0).abs() < 0.2, "duration {dur}");
+    }
+
+    #[test]
+    fn real_render_png_overlay_stays_see_through() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-png-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "color=c=blue:size=320x180", "-frames:v", "1", &p("bg.png")]);
+        // a red square in the middle of a see-through picture
+        ff(&["-f", "lavfi", "-i", "color=c=black@0:size=200x200,format=rgba,drawbox=x=75:y=75:w=50:h=50:color=red:t=fill:replace=1", "-frames:v", "1", &p("ov.png")]);
+        let bg = clip("image", &p("bg.png"), 0, 0.0, 1.0);
+        let mut ov = clip("image", &p("ov.png"), 1, 0.0, 1.0);
+        ov.alpha = true;
+        ov.fit = "contain".into();
+        let req = RenderRequest { id: "png".into(), output: p("o.png"), width: 320, height: 180, fps: 25, start: 0.5, still: true, clips: vec![bg, ov], ..Default::default() };
+        run(&req, &d).unwrap_or_else(|e| panic!("{e}"));
+        let px = |x: u32, y: u32| -> Vec<u8> {
+            let o = std::process::Command::new(ffmpeg::ffmpeg()).args(["-v", "error", "-i", &p("o.png"), "-vf", &format!("crop=1:1:{x}:{y}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+            o.stdout
+        };
+        let corner = px(10, 10);
+        let centre = px(160, 90);
+        assert!(corner[2] > 180 && corner[0] < 60, "corner should stay blue: {corner:?}");
+        assert!(centre[0] > 180 && centre[2] < 80, "centre should be red: {centre:?}");
+    }
+
+    #[test]
+    fn real_render_music_visualizer() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-vz-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "anoisesrc=d=2:c=pink:a=0.3", &p("song.wav")]);
+        let mut s = clip("audio", &p("song.wav"), 0, 0.0, 2.0);
+        s.audio_on = true; s.has_audio = true; s.region = 2.0;
+        for style in ["bars", "wave"] {
+            let req = RenderRequest {
+                id: style.into(), output: p(&format!("{style}.mp4")), width: 320, height: 180, fps: 25, end: 2.0, clips: vec![s.clone()],
+                visualizer: Some(RVis { style: style.into(), ..Default::default() }), ..Default::default()
+            };
+            run(&req, &d).unwrap_or_else(|e| panic!("{style}: {e}"));
+        }
+    }
+
+    #[test]
+    fn alpha_follows_keys_and_fades() {
+        let mut c = clip("image", "x.png", 0, 0.0, 4.0);
+        c.keys = vec![RKey { t: 1.0, a: 1.0, ..Default::default() }, RKey { t: 3.0, a: 0.0, ..Default::default() }];
+        assert!((alpha_at(&c, 0.5, 4.0) - 1.0).abs() < 1e-9);
+        assert!((alpha_at(&c, 2.0, 4.0) - 0.5).abs() < 1e-9);
+        assert!(alpha_at(&c, 3.5, 4.0).abs() < 1e-9);
+        c.keys.clear();
+        c.anim_in = Some(RAnim { kind: "fade".into(), dur: 1.0 });
+        assert!((alpha_at(&c, 0.5, 4.0) - 0.875).abs() < 1e-9);
+    }
+
+    #[test]
+    fn real_render_every_transition() {
+        if ffmpeg::version().is_none() {
+            eprintln!("ffmpeg not available, skipping");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-tr-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("a.mp4")]);
+        ff(&["-f", "lavfi", "-i", "smptebars=size=320x180:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("b.mp4")]);
+        // editor-drawn frames: a growing white shape, and an orange light
+        let mut list = "ffconcat version 1.0\n".to_string();
+        for k in 0..4 {
+            let f = p(&format!("m{k}.png"));
+            ff(&["-f", "lavfi", "-i", &format!("color=c=black:size=120x68,drawbox=x={}:y=20:w={}:h=28:color=white:t=fill", 50 - k * 12, 20 + k * 24), "-frames:v", "1", &f]);
+            list += &format!("file '{}'\nduration 0.25\n", f.replace('\\', "/"));
+        }
+        list += &format!("file '{}'\n", p("m3.png").replace('\\', "/"));
+        std::fs::write(p("mask.ffconcat"), &list).unwrap();
+        ff(&["-f", "lavfi", "-i", "color=c=orange@0.6:size=120x68,format=rgba", "-frames:v", "1", &p("leak.png")]);
+        std::fs::write(p("leak.ffconcat"), format!("ffconcat version 1.0\nfile '{}'\nduration 1\nfile '{}'\n", p("leak.png").replace('\\', "/"), p("leak.png").replace('\\', "/"))).unwrap();
+
+        let ids = [
+            "zoom-thru", "whip-left", "whip-right", "whip-up", "whip-down", "spin", "blur", "shake", "glitch", "push-left",
+            "cross", "film", "black", "white", "grey", "quick", "dither", "luma", "flash", "glow", "leak-warm", "leak-cool",
+            "push-right", "push-up", "push-down", "slide-left", "slide-right", "slide-up", "slide-down", "reveal-left", "reveal-right",
+            "wipe-left", "wipe-right", "wipe-up", "wipe-down", "soft-left", "soft-right", "diag-tl", "diag-br", "clock",
+            "circle-open", "circle-close", "iris", "box", "doors-open", "doors-close", "heart", "diamond", "star",
+            "zoom-in", "pixelate", "slices", "wind", "squeeze", "flip", "fade", "dissolve",
+        ];
+        for id in ids {
+            let mut a = clip("video", &p("a.mp4"), 0, 0.0, 2.0);
+            a.src_dur = 3.0;
+            let mut b = clip("video", &p("b.mp4"), 0, 2.0, 2.0);
+            let frames = if is_mask(id) { p("mask.ffconcat") } else if id.starts_with("leak") { p("leak.ffconcat") } else { String::new() };
+            b.transition_in = Some(RTransition { kind: id.into(), duration: 1.0, frames });
+            let out = p(&format!("o-{id}.mp4"));
+            let req = RenderRequest { id: id.into(), output: out.clone(), width: 320, height: 180, fps: 25, end: 4.0, clips: vec![a, b], ..Default::default() };
+            run(&req, &d).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let j = probe_json(&out);
+            let dur: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();
+            assert!((dur - 4.0).abs() < 0.2, "{id}: duration {dur}");
+        }
     }
 
     #[test]
@@ -755,11 +1439,11 @@ mod tests {
         a.looped = true; a.region = 4.0; a.has_audio = true; a.audio_on = true; a.volume = 0.5;
         a.effect = REffect { brightness: 0.1, contrast: 1.2, saturation: 0.8, blur: 1.0, vignette: true, ..Default::default() };
         let mut b = clip("video", &p("clipB.mp4"), 0, 10.0, 3.0);
-        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.0 });
-        b.transition_out = Some(RTransition { kind: "fade".into(), duration: 0.5 });
+        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.0, frames: String::new() });
+        b.transition_out = Some(RTransition { kind: "fade".into(), duration: 0.5, frames: String::new() });
         let mut im = clip("image", &p("img.png"), 1, 13.0, 3.0);
         im.fit = "contain".into();
-        im.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.8 });
+        im.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.8, frames: String::new() });
         let mut s = clip("audio", &p("song.wav"), 0, 0.0, 16.0); // loops the 3s song
         s.looped = true; s.audio_on = true; s.has_audio = true; s.region = 3.0; s.fade_in = 1.0; s.fade_out = 2.0; s.volume = 0.9;
         let ov = ROverlay { path: p("lyric.png"), start: 2.0, end: 6.0, x: 20.0, y: 280.0, fade_in: 0.3, fade_out: 0.3, slide: Some(RSlide { dir: "up".into(), distance: 30.0, duration: 0.4 }), concat: false };
@@ -858,12 +1542,12 @@ mod tests {
         a.speed = 2.0; a.region = 6.0; a.has_audio = true; a.audio_on = true; a.fit = "blur".into(); a.zoom = 1.2; a.darkness = 0.2;
         let mut b = clip("video", &p("v.mp4"), 0, 3.0, 3.0);
         b.speed = 0.5; b.region = 1.5; b.has_audio = true; b.audio_on = true; b.fit = "contain".into(); b.zoom = 1.5; b.pan_y = 0.0;
-        b.transition_in = Some(RTransition { kind: "flash".into(), duration: 0.5 });
+        b.transition_in = Some(RTransition { kind: "flash".into(), duration: 0.5, frames: String::new() });
         b.effect.hue = 90.0;
         b.vol_pts = vec![VolPt { t: 0.0, v: 1.0 }, VolPt { t: 2.0, v: 0.3 }];
         let mut pipc = clip("video", &p("v.mp4"), 1, 1.0, 3.0);
         pipc.pip = true; pipc.box_x = 0.8; pipc.box_y = 0.3; pipc.box_w = 0.3; pipc.region = 3.0;
-        pipc.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.5 });
+        pipc.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.5, frames: String::new() });
         let o = ROverlay { path: p("t.ffconcat"), start: 1.0, end: 3.0, x: 0.0, y: 300.0, concat: true, ..Default::default() };
         let req = RenderRequest { id: "s1".into(), output: p("out.mp4"), width: 640, height: 360, fps: 25, end: 6.0, clips: vec![a, b, pipc], overlays: vec![o], ..Default::default() };
         run(&req, &d).unwrap_or_else(|e| panic!("{e}"));

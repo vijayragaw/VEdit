@@ -1,9 +1,9 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { Store } from '../core/store';
 import { Api } from '../core/tauri';
-import { Effect, LyricStyle, TransKind, defaultEffect } from '../core/models';
+import { Effect, LyricStyle, defaultEffect } from '../core/models';
 import { Icon } from '../ui/icons';
-import { TRANSITIONS } from './inspector';
+import { TransPicker } from './transition-picker';
 
 /* ------------------------------------------------------------------ Text */
 interface TextPreset { name: string; text: string; st: Partial<LyricStyle> }
@@ -173,62 +173,17 @@ export class FilterGallery {
 /* ------------------------------------------------------------------ Transitions */
 @Component({
   selector: 've-transition-gallery',
-  imports: [Icon],
+  imports: [TransPicker],
   template: `
   <div class="scroll">
-    @if (!clip()) { <p class="note">Select a clip on the timeline. The transition plays at its start.</p> }
-    <div class="len"><span class="mute small">Length</span>
-      <input type="range" min="0.2" max="3" step="0.1" [value]="dur()" (input)="dur.set(+$any($event.target).value)" aria-label="Transition length" />
-      <span class="small">{{ dur().toFixed(1) }} s</span></div>
-    <div class="grid">
-      <button type="button" class="tile" [class.on]="!clip()?.transitionIn" [disabled]="!clip()" (click)="apply(null)">
-        <span class="pv none"><ve-icon name="close" [size]="20" /></span><span class="nm">None</span></button>
-      @for (t of trans; track t.v) {
-        <button type="button" class="tile" [class.on]="clip()?.transitionIn?.kind === t.v" [disabled]="!clip()" (click)="apply(t.v)">
-          <span class="pv" [class]="'pv ' + t.v"><i></i></span><span class="nm">{{ t.l }}</span></button>
-      }
-    </div>
-    <div class="row"><button type="button" class="sm" [disabled]="!clip()?.transitionIn" (click)="applyAll()">Use between every clip</button></div>
-    <p class="mute small">Dissolve and slide work best when the clip starts exactly where the previous clip on the same track ends.</p>
+    @if (!store.selectedClip()) { <p class="note">Select a clip on the timeline (or click the round button between two clips). The transition plays at the clip's start.</p> }
+    <ve-trans-picker />
   </div>`,
   styles: [`
     :host{display:block;height:100%}.scroll{height:100%;overflow:auto;padding:12px}
     .note{background:var(--bg2);border:1px dashed var(--line2);border-radius:8px;padding:8px;margin-top:0;color:var(--ink2);font-size:12px}
-    .len{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-bottom:10px}
-    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
-    .tile{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:4px;padding:0;background:transparent;border:0}
-    .pv{position:relative;display:grid;place-items:center;aspect-ratio:16/10;border-radius:7px;background:#3b82f6;border:2px solid transparent;overflow:hidden;color:var(--mute)}
-    .pv.none{background:var(--bg2)}
-    .pv i{position:absolute;inset:0;background:#f59e0b}
-    .tile:hover .pv i{animation:var(--a) 1.2s ease-in-out infinite alternate}
-    .pv.fade i{--a:fd}.pv.flash i{--a:fl}.pv.dissolve i{--a:ds}
-    .pv.slide-left i{--a:sl}.pv.slide-right i{--a:sr}.pv.slide-up i{--a:su}.pv.slide-down i{--a:sd}
-    .pv.fade{background:#000}.pv.flash{background:#fff}
-    .tile.on .pv{border-color:var(--ac)}
-    .nm{font-size:11px;color:var(--ink2);text-align:center}
-    .row{display:flex;gap:6px}
-    @keyframes fd{from{opacity:0}to{opacity:1}}@keyframes fl{from{opacity:0}to{opacity:1}}@keyframes ds{from{opacity:0}to{opacity:1}}
-    @keyframes sl{from{transform:translateX(100%)}to{transform:none}}@keyframes sr{from{transform:translateX(-100%)}to{transform:none}}
-    @keyframes su{from{transform:translateY(100%)}to{transform:none}}@keyframes sd{from{transform:translateY(-100%)}to{transform:none}}
   `],
 })
 export class TransitionGallery {
   store = inject(Store);
-  trans = TRANSITIONS;
-  dur = signal(1);
-  clip = computed(() => this.store.selectedClip());
-  apply(kind: TransKind | null) {
-    const c = this.clip(); if (!c) return;
-    this.store.setClip(c.id, { transitionIn: kind ? { kind, duration: this.dur() } : null });
-  }
-  applyAll() {
-    const t = this.clip()?.transitionIn; if (!t) return;
-    this.store.update((d) => {
-      for (const tr of d.tracks.filter((x) => x.kind === 'video')) {
-        const cs = d.clips.filter((c) => c.track === tr.id).sort((a, b) => a.start - b.start);
-        cs.forEach((c, i) => { if (i > 0) c.transitionIn = { ...t }; });
-      }
-    });
-    this.store.notify('Transition added between clips');
-  }
 }

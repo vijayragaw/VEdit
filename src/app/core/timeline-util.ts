@@ -36,13 +36,41 @@ export function effectiveClips(d: Project, short?: Short | null): Clip[] {
   return kept;
 }
 
-/** Seconds a clip must stay visible after its end so the next clip can dissolve/slide in over it. */
-export function holdAfter(c: Clip, all: Clip[]): number {
-  const end = c.start + c.length;
+/** Length of the transition into clip b from clip a (a ends where b starts on the same track). */
+export const transLen = (b: Clip, a: Clip): number => Math.max(0, Math.min(b.transitionIn?.duration ?? 0, b.length, a.length));
+
+/** The clip that a transition into c mixes with, or null (then c comes in from black / over the layers below). */
+export function prevOf(c: Clip, all: Clip[]): Clip | null {
+  if (c.pip || !c.transitionIn || c.transitionIn.duration <= 0.01) return null;
+  let best: Clip | null = null;
   for (const o of all) {
-    if (o.track === c.track && o.id !== c.id && Math.abs(o.start - end) < 0.06 && o.transitionIn && o.transitionIn.kind !== 'fade' && o.transitionIn.duration > 0.01) {
-      return Math.min(o.transitionIn.duration, o.length);
-    }
+    if (o.id === c.id || o.track !== c.track || o.pip) continue;
+    if (Math.abs(o.start + o.length - c.start) < 0.06 && (!best || o.start > best.start)) best = o;
+  }
+  return best;
+}
+
+/** Seconds a clip keeps playing after its end, under the transition into the next clip. */
+export function tailExt(c: Clip, all: Clip[]): number {
+  for (const o of all) {
+    if (o.track === c.track && o.id !== c.id && prevOf(o, all)?.id === c.id) return transLen(o, c);
   }
   return 0;
+}
+
+/**
+ * Where a clip reads its source at `tau` seconds after its start. When a video has too little footage left
+ * after its out point to cover the transition, its last part is slowed down instead of freezing
+ * (render.rs does the same).
+ */
+export function srcAt(c: Clip, tau: number, ext: number, srcDur: number): { t: number; rate: number } {
+  const sp = c.speed || 1;
+  if (c.loop && c.region > 0) return { t: c.inPoint + ((tau * sp + c.lead) % c.region), rate: sp };
+  const L = c.length;
+  const avail = srcDur > 0 ? Math.max(0, (srcDur - (c.inPoint + L * sp)) / sp) : 1e9;
+  if (ext <= 0 || avail >= ext - 1e-3) return { t: c.inPoint + tau * sp, rate: sp };
+  const S = Math.min(L + avail, Math.max(1, 2.5 * (ext - avail)));
+  const f = (S + ext - avail) / S, X = L + avail - S;
+  if (tau < X) return { t: c.inPoint + tau * sp, rate: sp };
+  return { t: c.inPoint + (X + (tau - X) / f) * sp, rate: sp / f };
 }

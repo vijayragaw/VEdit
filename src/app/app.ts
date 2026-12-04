@@ -1,4 +1,4 @@
-import { Component, HostListener, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, HostListener, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { Store } from './core/store';
 import { Engine } from './core/engine';
 import { Exporter } from './core/exporter';
@@ -30,6 +30,10 @@ export class App implements OnInit {
   engine = inject(Engine);
   exporter = inject(Exporter);
   leftTab = signal<LeftTab>('media');
+  private toolReq = effect(() => {
+    const t = this.store.openTool();
+    if (t) { this.leftTab.set(t as LeftTab); untracked(() => this.store.openTool.set(null)); }
+  });
   exportOpen = signal(false);
   settingsOpen = signal<'' | 'look' | 'keys'>('');
   settings = inject(Settings);
@@ -127,14 +131,16 @@ export class App implements OnInit {
     // while typing, only file shortcuts work (and the text box keeps its own copy, paste and undo)
     if (typing && !(ctrl && ['new', 'open', 'save', 'saveAs', 'import', 'export'].includes(act))) return;
     if (e.code === 'Escape') {
-      if (this.exportOpen()) this.exportOpen.set(false);
+      if (this.store.transMenu()) this.store.transMenu.set(null);
+      else if (this.store.fullView()) this.store.fullView.set(false);
+      else if (this.exportOpen()) this.exportOpen.set(false);
       else if (this.store.range()) this.store.range.set(null);
       else { this.store.selection.set(null); this.store.clearMulti(); }
       return;
     }
     if (!ctrl && !e.altKey && /^Digit[1-7]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
     // arrow keys move the selected text, logo or picture on the player
-    if (/^Arrow(Left|Right|Up|Down)$/.test(e.code) && !ctrl && this.tf.movable()) {
+    if (/^Arrow(Left|Right|Up|Down)$/.test(e.code) && !ctrl && this.tf.movable() && !this.store.fullView()) {
       e.preventDefault();
       const st = e.shiftKey ? 5 : 0.5;
       this.tf.nudge(e.code === 'ArrowLeft' ? -st : e.code === 'ArrowRight' ? st : 0, e.code === 'ArrowUp' ? -st : e.code === 'ArrowDown' ? st : 0);
@@ -151,6 +157,7 @@ export class App implements OnInit {
       case 'back5': this.engine.seek(this.store.time() - 5); break;
       case 'fwd5': this.engine.seek(this.store.time() + 5); break;
       case 'home': this.engine.seek(0); break;
+      case 'full': this.store.fullView.update((v) => !v); break;
       case 'end': this.engine.seek(this.store.duration()); break;
       case 'split': if (!this.store.splitAtPlayhead()) this.store.notify('Move the playhead over a clip first.'); break;
       case 'loop': { const c = this.store.selectedClip(); if (c && this.store.media(c.mediaId)?.kind !== 'image') this.store.setLoop(c.id, !c.loop); break; }
@@ -170,6 +177,7 @@ export class App implements OnInit {
       case 'undo': this.store.undo(); break;
       case 'redo': this.store.redo(); break;
       case 'addText': this.store.addTitle('text', 'Title'); break;
+      case 'key': if (!this.store.addKeyHere()) this.store.notify('Select a picture, clip or text and put the playhead inside it.'); else this.store.notify('Keyframe added. Change size, position, turn or opacity in Motion on the right.'); break;
       case 'tapStart': this.tapStart(); break;
       case 'tapEnd': this.tapEnd(); break;
       case 'tapWord': this.tapWord(); break;

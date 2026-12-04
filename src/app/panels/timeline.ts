@@ -6,6 +6,8 @@ import { Api } from '../core/tauri';
 import { Wave } from '../ui/ui';
 import { Icon } from '../ui/icons';
 import { effEnd } from '../core/lyrics';
+import { TransPicker } from './transition-picker';
+import { transDef } from '../core/transitions';
 
 const HD = 150; // header column width
 
@@ -22,7 +24,7 @@ type Drag =
 
 @Component({
   selector: 've-timeline',
-  imports: [Wave, Icon],
+  imports: [Wave, Icon, TransPicker],
   template: `
   <div class="bar">
     <button class="ib" (click)="store.splitAtPlayhead() || store.notify('Move the playhead over a clip first.')" title="Split at playhead (S)" aria-label="Split"><ve-icon name="split" /></button>
@@ -74,6 +76,7 @@ type Drag =
             <div class="blk title" [class.stk]="t.kind === 'sticker'" [class.sel]="isSel('title', t.id)" [style.left.px]="t.start*pps()"
                  [style.width.px]="Math.max(8, (t.end-t.start)*pps())" (pointerdown)="titleDown($event, t)" [title]="t.text">
               <i class="h l"></i><span>{{ t.text }}</span><i class="h r"></i>
+              @for (k of t.keys ?? []; track $index) { <i class="kf" [style.left.px]="k.t * pps()" (pointerdown)="keyDown($event, t.start + k.t)" title="Keyframe · click to go there"></i> }
             </div>
           }
         </div>
@@ -122,17 +125,33 @@ type Drag =
                     }
                   </svg>
                 }
+                @for (k of c.keys ?? []; track $index) { <i class="kf" [style.left.px]="k.t * pps()" (pointerdown)="keyDown($event, c.start + k.t)" title="Keyframe · click to go there"></i> }
                 @if (c.transitionIn) { <span class="tin" [style.width.px]="Math.max(10, c.transitionIn.duration*pps())" title="Transition in: {{c.transitionIn.kind}}"></span> }
                 <span class="lbl">@if (c.speed !== 1) { <b class="bdg">{{ c.speed }}×</b> }@if (c.loop) { <b class="bdg">⟳</b> }{{ nameOf(c) }}@if (missing(c)) { <b class="miss"> ⚠ missing</b> }</span>
                 <i class="h l"></i><i class="h r"></i>
               </div>
+            }
+            @if (t.kind === 'video') {
+              @for (j of joinsOf(t.id); track j.b.id) {
+                <button type="button" class="join" [class.has]="!!j.b.transitionIn" [class.open]="menu()?.clipId === j.b.id" [style.left.px]="j.at * pps()"
+                        (pointerdown)="$event.stopPropagation()" (click)="openMenu($event, j.b)"
+                        [title]="j.b.transitionIn ? 'Transition: ' + transName(j.b.transitionIn.kind) + ' (' + j.b.transitionIn.duration.toFixed(1) + ' s). Click to change' : 'Add a transition between these clips'"
+                        [attr.aria-label]="j.b.transitionIn ? 'Change transition' : 'Add transition'"><ve-icon name="transition" [size]="12" /></button>
+              }
             }
           </div>
         </div>
       }
       <div class="ph" [style.left.px]="HD + store.time()*pps()"><i></i></div>
     </div>
-  </div>`,
+  </div>
+  @if (menu(); as mn) {
+    <div class="tmask" (pointerdown)="menu.set(null)"></div>
+    <div class="tmenu" role="dialog" aria-label="Transition" [style.left.px]="mn.x" [style.top.px]="mn.y" (keydown.escape)="menu.set(null)">
+      <div class="tmh"><b>Transition</b><button type="button" class="ib" (click)="menu.set(null)" aria-label="Close" title="Close (Esc)"><ve-icon name="close" [size]="14" /></button></div>
+      <ve-trans-picker [quick]="true" [clipId]="mn.clipId" (more)="more()" />
+    </div>
+  }`,
   styles: [`
     :host{display:flex;flex-direction:column;min-height:0;height:100%;background:var(--bg1);border-top:1px solid var(--line)}
     .bar{display:flex;gap:4px;align-items:center;padding:4px 10px;border-bottom:1px solid var(--line);flex-wrap:nowrap;overflow:hidden;background:var(--bg1)}
@@ -171,6 +190,15 @@ type Drag =
     .clip .lbl{position:absolute;left:6px;top:3px;right:6px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px #000;pointer-events:none}
     .clip .wv{position:absolute;left:0;bottom:2px;width:100%;height:26px;pointer-events:none}
     .clip .miss{color:#fbbf24}
+    .join{position:absolute;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;padding:0;border-radius:50%;display:grid;place-items:center;z-index:4;
+      background:var(--bg1);border:1px solid var(--line2);color:var(--ink2);opacity:.85;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+    .join:hover,.join.open{opacity:1;background:var(--ac);color:var(--on-ac);border-color:var(--ac)}
+    .join.has{background:var(--acbg);color:var(--ac2);border-color:var(--ac);opacity:1}
+    .tmask{position:fixed;inset:0;z-index:60}
+    .tmenu{position:fixed;z-index:61;width:440px;max-width:calc(100vw - 16px);background:var(--bg1);border:1px solid var(--line2);border-radius:12px;padding:10px 12px 12px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
+    .tmh{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:13px}
+    .kf{position:absolute;bottom:3px;width:9px;height:9px;margin-left:-4.5px;background:#ffd54a;border:1px solid #000;transform:rotate(45deg);z-index:3;cursor:pointer}
+    .blk .kf{bottom:auto;top:50%;margin-top:-4.5px}
     .tin{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,rgba(255,255,255,.55),rgba(255,255,255,0));pointer-events:none}
     .h{position:absolute;top:0;bottom:0;width:7px;cursor:ew-resize;z-index:2}
     .h.l{left:0}.h.r{right:0}
@@ -228,6 +256,24 @@ export class Timeline {
   }, true);
   /* ------------------------------ helpers ------------------------------ */
   clipsOf(track: string): Clip[] { return this.store.doc().clips.filter((c) => c.track === track); }
+  /** places where one clip ends and the next starts on the same video track */
+  joinsOf(track: string): { b: Clip; at: number }[] {
+    const cs = this.clipsOf(track).filter((c) => !c.pip).sort((a, b) => a.start - b.start);
+    const out: { b: Clip; at: number }[] = [];
+    for (let i = 1; i < cs.length; i++) if (Math.abs(cs[i - 1].start + cs[i - 1].length - cs[i].start) < 0.06) out.push({ b: cs[i], at: cs[i].start });
+    return out;
+  }
+  get menu() { return this.store.transMenu; }
+  transName(k: string) { return transDef(k)?.name ?? k; }
+  keyDown(e: PointerEvent, t: number) { e.stopPropagation(); e.preventDefault(); this.engine.seek(t); }
+  openMenu(e: MouseEvent, b: Clip) {
+    this.store.selection.set({ type: 'clip', id: b.id });
+    const w = Math.min(440, innerWidth - 16), h = 330;
+    const x = Math.max(8, Math.min(innerWidth - w - 8, e.clientX - w / 2));
+    const y = e.clientY - h - 14 > 8 ? e.clientY - h - 14 : Math.min(innerHeight - h - 8, e.clientY + 18);
+    this.menu.set({ clipId: b.id, x, y });
+  }
+  more() { this.menu.set(null); this.store.openTool.set('transitions'); }
   nameOf(c: Clip) { return this.store.media(c.mediaId)?.name ?? '(missing media)'; }
   missing(c: Clip) { return !!this.store.media(c.mediaId)?.missing; }
   thumbOf(c: Clip) { const m = this.store.media(c.mediaId); return m?.thumb && m.kind !== 'audio' ? `url("${Api.toUrl(m.thumb)}")` : 'none'; }

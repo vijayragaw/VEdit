@@ -6,10 +6,13 @@ import { Injectable, effect, inject, untracked } from '@angular/core';
 import { Api } from './tauri';
 import { Store } from './store';
 import { Clip, MediaItem } from './models';
-import { clamp, drawBranding, drawCard, drawLyricAt, ease, ensureFonts, getImage, layoutLyric, Layout } from './overlay';
-import { Lyric, LyricStyle } from './models';
+import { cardDim, cardItems, clamp, drawBranding, drawLyricAt, ease, ensureStyles, getImage, layoutLyric, Layout } from './overlay';
+import { Lyric, LyricStyle, envelopeAt, projectStyles, trackOf } from './models';
 import { contentEnd, effectiveClips, holdAfter, layerOf } from './timeline-util';
 import { effEnd, timed, titleAsLyric } from './lyrics';
+
+/** Something drawn on the player that can be picked and dragged. Boxes are in canvas pixels. */
+export interface Hit { type: 'lyric' | 'title' | 'brand' | 'clip' | 'card'; id: string; x: number; y: number; w: number; h: number; pip?: boolean }
 
 @Injectable({ providedIn: 'root' })
 export class Engine {
@@ -26,7 +29,9 @@ export class Engine {
   private layoutCache = new Map<string, Layout>();
   master = 1;
   /** Text boxes drawn in the last frame, in canvas pixels (for dragging text on the preview). */
-  hits: { type: 'lyric' | 'title'; id: string; x: number; y: number; w: number; h: number }[] = [];
+  hits: Hit[] = [];
+  /** Called after each drawn frame (the player uses it to keep the selection box in place). */
+  onDrawn?: () => void;
 
   constructor() {
     effect(() => {
@@ -40,10 +45,9 @@ export class Engine {
       void d;
     });
     effect(() => {
-      const st = this.store.doc().lyricStyle;
+      const styles = projectStyles(this.store.doc());
       const b = this.store.branding();
-      const tf = this.store.doc().titles.flatMap((t) => [t.style.font]);
-      void ensureFonts(st, [b.font, ...tf]).then(() => { this.layoutCache.clear(); this.requestDraw(); });
+      void ensureStyles(styles, [b.font]).then(() => { this.layoutCache.clear(); this.requestDraw(); });
     });
     effect(() => {
       for (const f of this.store.doc().customFonts) {
@@ -204,7 +208,7 @@ export class Engine {
       const tr = d.tracks.find((x) => x.id === c.track);
       const wantSound = c.audioOn;
       e.muted = !wantSound || !!tr?.muted;
-      e.volume = clamp(c.volume * this.fadeFactor(c, t) * this.master);
+      e.volume = clamp(c.volume * envelopeAt(c.volPts, t - c.start) * this.fadeFactor(c, t) * this.master);
       const rate = c.speed || 1;
       if (Math.abs(e.playbackRate - rate) > 1e-3) e.playbackRate = rate;
       if (active) {
@@ -261,6 +265,7 @@ export class Engine {
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
     const d = this.store.doc();
+    this.hits = [];
     const all = this.clipsNow();
     const vis = all
       .filter((c) => d.media.find((m) => m.id === c.mediaId)?.kind !== 'audio')
@@ -273,6 +278,7 @@ export class Engine {
       this.drawClip(ctx, c, m, t, W, H, hold);
     }
     this.drawOverlays(ctx, t, W, H);
+    this.onDrawn?.();
   }
 
   private drawClip(ctx: CanvasRenderingContext2D, c: Clip, m: MediaItem, t: number, W: number, H: number, hold: number) {
@@ -318,6 +324,18 @@ export class Engine {
     ctx.globalAlpha = alpha;
     const z = c.zoom || 1, px = c.panX ?? 0.5, py = c.panY ?? 0.5;
     const baseFilter = ctx.filter;
+    if (c.pip) {
+      // picture-in-picture: the whole picture inside its box
+      const bw = W * c.boxW, bh = (bw * sh) / sw;
+      const bx = W * c.boxX - bw / 2 + dx, by = H * c.boxY - bh / 2 + dy;
+      ctx.drawImage(src, bx, by, bw, bh);
+      ctx.filter = 'none';
+      if (c.darkness > 0.005) { ctx.fillStyle = `rgba(0,0,0,${c.darkness})`; ctx.fillRect(bx, by, bw, bh); }
+      if (blackA > 0.003) { ctx.globalAlpha = 1; ctx.fillStyle = flash ? `rgba(255,255,255,${blackA})` : `rgba(0,0,0,${blackA})`; ctx.fillRect(bx, by, bw, bh); }
+      ctx.restore();
+      this.hits.push({ type: 'clip', id: c.id, x: bx, y: by, w: bw, h: bh, pip: true });
+      return;
+    }
     if (c.fit === 'blur') {
       // blurred copy fills the frame, the whole picture sits on top
       const bs = Math.max(W / sw, H / sh);
@@ -337,11 +355,12 @@ export class Engine {
     }
     if (blackA > 0.003) { ctx.globalAlpha = 1; ctx.fillStyle = flash ? `rgba(255,255,255,${blackA})` : `rgba(0,0,0,${blackA})`; ctx.fillRect(0, 0, W, H); }
     ctx.restore();
+    this.hits.push({ type: 'clip', id: c.id, x: Math.max(0, x), y: Math.max(0, y), w: Math.min(W, dw), h: Math.min(H, dh) });
     void hold;
   }
 
   private layout(ctx: CanvasRenderingContext2D, ly: Lyric, st: LyricStyle, W: number, H: number): Layout {
-    const key = JSON.stringify([ly.id, ly.text, ly.sub, ly.size, ly.y, W, H, st]);
+    const key = JSON.stringify([ly.id, ly.text, ly.sub, ly.size, ly.y, ly.segStarts, W, H, st]);
     let L = this.layoutCache.get(key);
     if (!L) { L = layoutLyric(ctx, ly, st, W, H); if (this.layoutCache.size > 400) this.layoutCache.clear(); this.layoutCache.set(key, L); }
     return L;
@@ -349,12 +368,33 @@ export class Engine {
 
   private drawOverlays(ctx: CanvasRenderingContext2D, t: number, W: number, H: number) {
     const d = this.store.doc();
-    const st = d.lyricStyle;
-    const cur = timed(d.lyrics).filter((l) => l.text.trim() && l.start! <= t && t < effEnd(d.lyrics, l, this.store.duration())).pop();
-    this.hits = [];
-    if (cur) {
-      const L = this.layout(ctx, cur, st, W, H);
-      drawLyricAt(ctx, L, cur, st, t, cur.start!, effEnd(d.lyrics, cur, this.store.duration()));
+    const total = this.store.duration();
+    // intro / end cards: dim the picture, then their own title and subtitle
+    if (!this.activeShort()) {
+      const end = contentEnd(d);
+      const { intro, outro } = d.cards;
+      const cards: [typeof intro, number, number, string][] = [];
+      if (intro.enabled) cards.push([intro, 0, Math.min(intro.duration, Math.max(end, intro.duration)), 'intro']);
+      if (outro.enabled) cards.push([outro, Math.max(0, end - outro.duration), end, 'outro']);
+      for (const [card, cs, ce, key] of cards) {
+        if (t < cs || t >= ce) continue;
+        const dim = cardDim(card, t, cs, ce);
+        if (dim > 0.003) { ctx.save(); ctx.fillStyle = `rgba(0,0,0,${dim})`; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+        for (const it of cardItems(card, cs, ce)) {
+          if (t < it.a) continue;
+          const L = this.layout(ctx, it.ly, it.st, W, H);
+          drawLyricAt(ctx, L, it.ly, it.st, t, it.a, it.b);
+          this.hits.push({ type: 'card', id: key + (it.ly.id === 'card-t' ? ':t' : ':s'), ...L.bbox });
+        }
+      }
+    }
+    // lyrics: the line on screen on each lyric track
+    const on = timed(d.lyrics).filter((l) => l.text.trim() && l.start! <= t && t < effEnd(d.lyrics, l, total));
+    for (const tr of d.lyricTracks) {
+      const cur = on.filter((l) => trackOf(d, l).id === tr.id).pop();
+      if (!cur) continue;
+      const L = this.layout(ctx, cur, tr.style, W, H);
+      drawLyricAt(ctx, L, cur, tr.style, t, cur.start!, effEnd(d.lyrics, cur, total));
       this.hits.push({ type: 'lyric', id: cur.id, ...L.bbox });
     }
     for (const ti of d.titles) {
@@ -364,18 +404,8 @@ export class Engine {
       drawLyricAt(ctx, L, ly, ti.style, t, ti.start, ti.end);
       this.hits.push({ type: 'title', id: ti.id, ...L.bbox });
     }
-    const sel = this.store.selection();
-    if (sel?.type === 'title') {
-      const h = this.hits.find((x) => x.id === sel.id);
-      if (h) { ctx.save(); ctx.strokeStyle = 'rgba(32,197,208,.9)'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5; ctx.strokeRect(h.x + 0.5, h.y + 0.5, h.w - 1, h.h - 1); ctx.restore(); }
-    }
-    const end = this.activeShort() ? this.activeShort()!.end : contentEnd(d);
-    if (!this.activeShort()) {
-      const { intro, outro } = d.cards;
-      if (intro.enabled && t < intro.duration) drawCard(ctx, intro, st, W, H, clamp(Math.min(t / 0.5, (intro.duration - t) / 0.5)));
-      if (outro.enabled && t >= end - outro.duration) drawCard(ctx, outro, st, W, H, clamp(Math.min((t - (end - outro.duration)) / 0.5, (end - t) / 0.5)));
-    }
-    drawBranding(ctx, this.store.branding(), W, H, () => this.requestDraw());
-    void getImage;
+    const bb = drawBranding(ctx, this.store.branding(), W, H, () => this.requestDraw());
+    if (bb) this.hits.push({ type: 'brand', id: 'brand', ...bb });
+    void getImage; void clamp;
   }
 }

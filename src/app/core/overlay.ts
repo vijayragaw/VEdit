@@ -4,7 +4,7 @@
  * Tamil shaping is done by the browser engine (correct vowel signs and conjuncts).
  */
 import { Api } from './tauri';
-import { Branding, Card, Lyric, LyricStyle } from './models';
+import { Branding, Card, EnterAnim, Lyric, LyricStyle } from './models';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const ease = (q: number) => 1 - Math.pow(1 - clamp(q), 3);
@@ -25,8 +25,13 @@ export async function ensureFonts(style: LyricStyle, extra: string[] = []) {
   );
 }
 
-interface WordBox { w: string; x: number; width: number }
-interface Line { words: WordBox[]; y: number; width: number; sub: boolean }
+/** Loads every font used by these styles (and extra families) before drawing. */
+export async function ensureStyles(styles: LyricStyle[], extra: string[] = []) {
+  await Promise.all([...styles.map((st) => ensureFonts(st)), ensureFonts(styles[0] ?? ({ font: 'Inter', subFont: 'Inter', bold: true, italic: false } as LyricStyle), extra)]);
+}
+
+interface WordBox { w: string; x: number; width: number; accent?: boolean }
+interface Line { words: WordBox[]; y: number; width: number; sub: boolean; seg: number }
 export interface Layout {
   fs: number;
   sfs: number;
@@ -35,22 +40,28 @@ export interface Layout {
   yc: number;
   total: number;
   nWords: number;
+  segFirst: number[]; // index of the first word of each '|' line
+  nSegs: number;
   bbox: { x: number; y: number; w: number; h: number };
 }
 
 const baseSize = (W: number, H: number) => (H > W ? W * 0.085 : W * 0.05);
 
 /** Words of a line ('|' only marks a line break). */
-export const wordsOf = (s: string) => String(s).replace(/\|/g, ' ').split(/\s+/).filter(Boolean);
+export const wordsOf = (s: string) => String(s).replace(/\|/g, ' ').split(/\s+/).filter((w) => w && w !== '*');
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number, spaceW: number): { words: WordBox[]; width: number }[] {
   const words = text.split(/\s+/).filter(Boolean);
   const rows: { words: WordBox[]; width: number }[] = [];
-  let row: WordBox[] = [], rw = 0;
-  for (const w of words) {
+  let row: WordBox[] = [], rw = 0, inAcc = false;
+  for (let w of words) {
+    // *word* or *several words* get the accent colour
+    let acc = inAcc;
+    if (w.startsWith('*') && w.length > 1) { acc = true; inAcc = true; w = w.slice(1); }
+    if (w.endsWith('*') && w.length > 1) { w = w.slice(0, -1); inAcc = false; } else if (w === '*') { inAcc = !inAcc; continue; }
     const ww = ctx.measureText(w).width;
     if (row.length && rw + spaceW + ww > maxW) { rows.push({ words: row, width: rw }); row = []; rw = 0; }
-    row.push({ w, x: rw + (row.length ? spaceW : 0), width: ww });
+    row.push({ w, x: rw + (row.length ? spaceW : 0), width: ww, accent: acc });
     rw += (row.length > 1 ? spaceW : 0) + ww;
   }
   if (row.length) rows.push({ words: row, width: rw });
@@ -66,12 +77,12 @@ export function layoutLyric(ctx: CanvasRenderingContext2D, ly: Lyric, st: LyricS
   ctx.font = fontStr(st.font, fs, st.bold, st.italic);
   (ctx as any).letterSpacing = ls + 'px';
   const space = ctx.measureText(' ').width * (st.wordSpacing / 100);
-  const main = ly.text.split('|').flatMap((seg) => wrap(ctx, seg, W * 0.88, space));
-  let sub: { words: WordBox[]; width: number }[] = [];
+  const main = ly.text.split('|').flatMap((seg, si) => wrap(ctx, seg, W * 0.88, space).map((r) => ({ ...r, seg: si })));
+  let sub: { words: WordBox[]; width: number; seg: number }[] = [];
   if (st.showSub && ly.sub.trim()) {
     ctx.font = fontStr(st.subFont, sfs, st.bold, st.italic);
     (ctx as any).letterSpacing = '0px';
-    sub = ly.sub.split('|').flatMap((seg) => wrap(ctx, seg, W * 0.88, ctx.measureText(' ').width));
+    sub = ly.sub.split('|').flatMap((seg, si) => wrap(ctx, seg, W * 0.88, ctx.measureText(' ').width).map((r) => ({ ...r, seg: si })));
   }
   ctx.restore();
   const lh = fs * (st.lineSpacing / 100), slh = sfs * 1.35, gap = sub.length ? fs * 0.2 : 0;
@@ -80,17 +91,20 @@ export function layoutLyric(ctx: CanvasRenderingContext2D, ly: Lyric, st: LyricS
   const xc = W * ((st.x ?? 50) / 100);
   let y = yc - total / 2;
   const lines: Line[] = [];
-  for (const r of main) { lines.push({ words: r.words, width: r.width, y: y + lh / 2, sub: false }); y += lh; }
+  for (const r of main) { lines.push({ words: r.words, width: r.width, y: y + lh / 2, sub: false, seg: r.seg }); y += lh; }
   y += gap;
-  for (const r of sub) { lines.push({ words: r.words, width: r.width, y: y + slh / 2, sub: true }); y += slh; }
+  for (const r of sub) { lines.push({ words: r.words, width: r.width, y: y + slh / 2, sub: true, seg: r.seg }); y += slh; }
   let minX = W, maxX = 0;
   for (const l of lines) { const x0 = xc - l.width / 2; minX = Math.min(minX, x0); maxX = Math.max(maxX, x0 + l.width); }
   const pad = fs * 0.55 + st.outlineWidth * fs / 30;
   const x = Math.max(0, Math.floor(minX - pad)), y0 = Math.max(0, Math.floor(yc - total / 2 - pad));
   const x1 = Math.min(W, Math.ceil(maxX + pad)), y1 = Math.min(H, Math.ceil(yc + total / 2 + pad));
+  const segFirst: number[] = [];
+  let wi = 0;
+  for (const r of main) { if (segFirst[r.seg] == null) segFirst[r.seg] = wi; wi += r.words.length; }
   return {
-    fs, sfs, lines, xc, yc, total,
-    nWords: main.reduce((n, r) => n + r.words.length, 0),
+    fs, sfs, lines, xc, yc, total, segFirst, nSegs: segFirst.length,
+    nWords: wi,
     bbox: { x, y: y0, w: Math.max(2, x1 - x), h: Math.max(2, y1 - y0) },
   };
 }
@@ -114,17 +128,38 @@ export function wordTimes(words: (number | null)[] | null | undefined, n: number
   }
   return out;
 }
+/** Start time and enter animation of each '|' line of a row. Lines without their own time start with the row. */
+export function segInfo(ly: Lyric, st: LyricStyle, L: Layout, start: number): { starts: number[]; enters: EnterAnim[] } {
+  const starts: number[] = [], enters: EnterAnim[] = [];
+  for (let s = 0; s < Math.max(1, L.nSegs); s++) {
+    const v = s === 0 ? start : ly.segStarts?.[s];
+    starts.push(v != null && v >= start ? v : start);
+    enters.push((ly.segEnters?.[s] || st.enter) as EnterAnim);
+  }
+  return { starts, enters };
+}
+/** Word times with each later line's first word anchored to that line's start. */
+function lineWordTimes(ly: Lyric, L: Layout, starts: number[], start: number, end: number): number[] {
+  const w = [...(ly.words ?? [])];
+  while (w.length < L.nWords) w.push(null);
+  for (let s = 1; s < L.nSegs; s++) { const i = L.segFirst[s]; if (i != null && w[i] == null && starts[s] > start) w[i] = starts[s]; }
+  return wordTimes(w, L.nWords, start, end);
+}
+
 const wordTimed = (st: LyricStyle, ly: Lyric) =>
   st.enter === 'karaoke' || ((st.enter === 'word' || st.enter === 'wordup') && !!ly.words?.some((v) => v != null));
 
 /** Moments of a line that change over time (used to decide which frames to render on export). */
 export function animWindows(ly: Lyric, st: LyricStyle, L: Layout, start: number, end: number): [number, number][] {
   const out: [number, number][] = [];
-  if (st.enter !== 'none') {
-    if (wordTimed(st, ly)) {
-      for (const t of wordTimes(ly.words, L.nWords, start, end)) out.push([t, t + (st.enter === 'karaoke' ? 0.12 : 0.22)]);
-    } else out.push([start, start + Math.max(0.05, st.enterDur)]);
+  const { starts, enters } = segInfo(ly, st, L, start);
+  if (wordTimed(st, ly)) {
+    for (const t of lineWordTimes(ly, L, starts, start, end)) out.push([t, t + (st.enter === 'karaoke' ? 0.12 : 0.22)]);
   }
+  starts.forEach((s0, i) => {
+    if (enters[i] !== 'none') out.push([s0, s0 + Math.max(0.05, st.enterDur)]);
+    else out.push([s0, s0 + 0.001]); // the moment a line appears
+  });
   if (st.exit !== 'none') out.push([end - Math.max(0.05, st.exitDur), end]);
   return out;
 }
@@ -140,11 +175,12 @@ export interface DrawOpts {
  * PNG frames FFmpeg overlays on export, so the preview matches the exported video.
  */
 export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric, st: LyricStyle, t: number, start: number, end: number, o: DrawOpts = {}) {
-  const en = o.noAnim ? 'none' : st.enter, ex = o.noAnim ? 'none' : st.exit;
+  const ex = o.noAnim ? 'none' : st.exit;
   const dE = Math.max(0.05, st.enterDur), dX = Math.max(0.05, st.exitDur);
   const fs = L.fs, n = L.nWords;
-  const q = en === 'none' ? 1 : clamp((t - start) / dE), p = ease(q);
-  const WT = !o.noAnim && wordTimed(st, ly) ? wordTimes(ly.words, n, start, end) : null;
+  const seg = segInfo(ly, st, L, start);
+  const timedWords = !o.noAnim && wordTimed(st, ly);
+  const WT = timedWords ? lineWordTimes(ly, L, seg.starts, start, end) : null;
   const x = ex === 'none' || !isFinite(end) ? 0 : clamp((t - (end - dX)) / dX);
   const ox = o.originX ?? 0, oy = o.originY ?? 0;
   ctx.save();
@@ -153,7 +189,8 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
   ctx.lineJoin = 'round';
   if (st.box) {
     // rounded box behind the text (titles)
-    let a = en === 'none' ? 1 : en === 'karaoke' ? 1 : p;
+    const en0 = o.noAnim ? 'none' : seg.enters[0];
+    let a = en0 === 'none' || en0 === 'karaoke' ? 1 : ease(clamp((t - start) / dE));
     if (x > 0) a *= 1 - x;
     const b = L.bbox, r = fs * 0.25;
     ctx.globalAlpha = clamp(a);
@@ -162,17 +199,24 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
     (ctx as any).roundRect ? (ctx as any).roundRect(b.x + fs * 0.25 - ox, b.y + fs * 0.25 - oy, b.w - fs * 0.5, b.h - fs * 0.5, r) : ctx.rect(b.x - ox, b.y - oy, b.w, b.h);
     ctx.fill();
   }
-  const allShown = (idx: number) => idx >= n;
+  // words of each '|' line counted from that line's first word
+  const segN = (s: number) => (s + 1 < L.nSegs ? L.segFirst[s + 1] : n) - L.segFirst[s];
   let idx = 0;
-  let lastWordA = 1;
+  const lastA: number[] = [];
   for (const l of L.lines) {
     const lfs = l.sub ? L.sfs : fs;
     ctx.font = fontStr(l.sub ? st.subFont : st.font, lfs, st.bold, st.italic);
     (ctx as any).letterSpacing = l.sub ? '0px' : (st.letterSpacing * lfs) / 50 + 'px';
     const x0 = L.xc - l.width / 2;
+    const s = Math.min(l.seg, seg.starts.length - 1);
+    const s0 = seg.starts[s];
+    const en = o.noAnim ? 'none' : seg.enters[s];
+    if (t < s0 - 1e-6 && !o.noAnim) { if (!l.sub) idx += l.words.length; continue; } // this line has not appeared yet
+    const q = en === 'none' ? 1 : clamp((t - s0) / dE), p = ease(q);
+    const sn = Math.max(1, segN(s)), sf = L.segFirst[s] ?? 0;
     for (const w of l.words) {
-      let a = 1, dx = 0, dy = 0, sc = 1, bl = 0, sung = 0;
-      const i = idx;
+      let a = 1, dx = 0, dy = 0, sc = 1, bl = 0, sung = 0, clipLine = false;
+      const i = idx, li = i - sf;
       switch (en) {
         case 'fade': a = p; break;
         case 'up': a = p; dy = (1 - p) * fs * 0.7; break;
@@ -184,18 +228,19 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
         case 'blur': a = p; bl = (1 - p) * fs * 0.25; break;
         case 'bounce': { const b = q - 1, pb = 1 + 2.70158 * b * b * b + 1.70158 * b * b; dy = (1 - pb) * fs; a = clamp(q * 4); break; }
         case 'word':
-          if (l.sub) { a = allShown(idx) ? lastWordA : 0; break; }
-          a = WT ? clamp((t - WT[i]) / 0.15) : clamp(q * n - i); break;
+          if (l.sub) { a = lastA[s] ?? 1; break; }
+          a = WT ? clamp((t - WT[i]) / 0.15) : clamp(q * sn - li); break;
         case 'wordup': {
-          if (l.sub) { a = allShown(idx) ? lastWordA : 0; break; }
-          const v = WT ? clamp((t - WT[i]) / 0.2) : clamp(q * n - i); a = v; dy = (1 - v) * fs * 0.5; break;
+          if (l.sub) { a = lastA[s] ?? 1; break; }
+          const v = WT ? clamp((t - WT[i]) / 0.2) : clamp(q * sn - li); a = v; dy = (1 - v) * fs * 0.5; break;
         }
         case 'karaoke': {
-          if (l.sub) break;
-          const v = clamp((t - WT![i]) / 0.12); a = 0.35 + 0.65 * v; sung = v; break;
+          if (l.sub || !WT) break;
+          const v = clamp((t - WT[i]) / 0.12); a = 0.35 + 0.65 * v; sung = v; break;
         }
       }
-      if (!l.sub) { lastWordA = a; idx++; }
+      void clipLine;
+      if (!l.sub) { lastA[s] = a; idx++; }
       if (x > 0) {
         switch (ex) {
           case 'fade': a *= 1 - x; break;
@@ -221,7 +266,7 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
       }
       ctx.shadowColor = st.shadowColor || '#000';
       ctx.shadowBlur = (lfs * st.shadow) / 100 * 0.4;
-      ctx.fillStyle = l.sub ? st.subColor : ly.color ?? st.color;
+      ctx.fillStyle = wordFill(ctx, l, w, st, ly, lfs, px, py, x0 - L.xc, l.width);
       if (sung > 0) {
         ctx.fillStyle = st.hiColor;
         if (st.glow > 0) { ctx.shadowColor = st.hiColor; ctx.shadowBlur = Math.max(ctx.shadowBlur, lfs * (st.glow / 100) * 0.5 * sung); }
@@ -231,6 +276,18 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
     }
   }
   ctx.restore();
+}
+
+/** Fill of one word: accent colour for *starred* words, line-2 colour, gradient, or the plain colour. */
+function wordFill(ctx: CanvasRenderingContext2D, l: Line, w: WordBox, st: LyricStyle, ly: Lyric, lfs: number, px: number, py: number, lineX: number, lineW: number): string | CanvasGradient {
+  if (w.accent) return st.accentColor || '#ffd54a';
+  const base = l.sub ? st.subColor : l.seg >= 1 && st.line2Color ? st.line2Color : ly.color ?? st.color;
+  if (st.fill !== 'gradient' || l.sub) return base;
+  const g = st.gradDir === 'h' ? ctx.createLinearGradient(lineX, 0, lineX + lineW, 0) : ctx.createLinearGradient(0, py - lfs * 0.45, 0, py + lfs * 0.45);
+  g.addColorStop(0, base);
+  g.addColorStop(1, st.color2 || base);
+  void px;
+  return g;
 }
 
 /* ------------------------------ PNG rendering ------------------------------ */
@@ -317,8 +374,10 @@ export function hasBranding(b: Branding): boolean {
   return (b.showChannel && !!b.channelName.trim()) || (b.showLogo && !!b.logoPath) || (b.showCopyright && !!b.copyright.trim());
 }
 
-export function drawBranding(ctx: CanvasRenderingContext2D, b: Branding, W: number, H: number, onLoad?: () => void) {
-  if (!hasBranding(b)) return;
+/** Draws the logo + channel name and the copyright line. Returns the logo group's box (for dragging on the player). */
+export function drawBranding(ctx: CanvasRenderingContext2D, b: Branding, W: number, H: number, onLoad?: () => void): { x: number; y: number; w: number; h: number } | null {
+  if (!hasBranding(b)) return null;
+  let box: { x: number; y: number; w: number; h: number } | null = null;
   ctx.save();
   ctx.globalAlpha = clamp(b.opacity);
   ctx.textBaseline = 'middle';
@@ -336,10 +395,17 @@ export function drawBranding(ctx: CanvasRenderingContext2D, b: Branding, W: numb
   }
   if (items.length) {
     const gap = size * 0.3, totalW = items.reduce((s, i) => s + i.w, 0) + gap * (items.length - 1);
-    const left = b.corner === 'tl' || b.corner === 'bl';
-    const top = b.corner === 'tl' || b.corner === 'tr';
-    let x = left ? m : W - m - totalW;
-    const y = top ? m : H - m - size - (b.showCopyright && b.copyright.trim() ? H * 0.04 : 0);
+    let x: number, y: number;
+    if (b.x != null && b.y != null) {
+      x = (W * b.x) / 100 - totalW / 2;
+      y = (H * b.y) / 100 - size / 2;
+    } else {
+      const left = b.corner === 'tl' || b.corner === 'bl';
+      const top = b.corner === 'tl' || b.corner === 'tr';
+      x = left ? m : W - m - totalW;
+      y = top ? m : H - m - size - (b.showCopyright && b.copyright.trim() ? H * 0.04 : 0);
+    }
+    box = { x, y, w: totalW, h: size };
     for (const it of items) { it.draw(x, y); x += it.w + gap; }
   }
   if (b.showCopyright && b.copyright.trim()) {
@@ -351,6 +417,7 @@ export function drawBranding(ctx: CanvasRenderingContext2D, b: Branding, W: numb
     ctx.fillText(b.copyright, W / 2, H - H * 0.03);
   }
   ctx.restore();
+  return box;
 }
 
 export async function brandingPng(b: Branding, W: number, H: number): Promise<string | null> {
@@ -364,37 +431,23 @@ export async function brandingPng(b: Branding, W: number, H: number): Promise<st
 }
 
 /* ------------------------------ intro / outro cards ------------------------------ */
-export function drawCard(ctx: CanvasRenderingContext2D, card: Card, st: LyricStyle, W: number, H: number, alpha = 1) {
-  ctx.save();
-  ctx.fillStyle = `rgba(0,0,0,${0.6 * alpha})`;
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalAlpha = clamp(alpha);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0,0,0,.7)';
-  const tf = H > W ? W * 0.09 : H * 0.085;
-  ctx.fillStyle = '#fff';
-  const maxW = W * 0.86;
-  const drawWrapped = (text: string, family: string, fs: number, bold: boolean, yc: number, color: string) => {
-    ctx.font = fontStr(family, fs, bold, false);
-    ctx.fillStyle = color;
-    ctx.shadowBlur = fs * 0.25;
-    const sp = ctx.measureText(' ').width;
-    const rows = wrap(ctx, text, maxW, sp);
-    const lh = fs * 1.35;
-    rows.forEach((r, i) => ctx.fillText(r.words.map((w) => w.w).join(' '), W / 2, yc + (i - (rows.length - 1) / 2) * lh));
-    return rows.length * lh;
-  };
-  const has2 = !!card.subtitle.trim();
-  const yc = H * (has2 ? 0.45 : 0.5);
-  const h1 = card.title.trim() ? drawWrapped(card.title, st.font, tf, true, yc, '#fff') : 0;
-  if (has2) drawWrapped(card.subtitle, st.font, tf * 0.5, false, yc + h1 / 2 + tf * 0.7, 'rgba(255,255,255,.85)');
-  ctx.restore();
+/** A card's title and subtitle as text items (own look and animation), for the player and the export. */
+export function cardItems(card: Card, cs: number, ce: number): { ly: Lyric; st: LyricStyle; a: number; b: number }[] {
+  const out: { ly: Lyric; st: LyricStyle; a: number; b: number }[] = [];
+  const mk = (id: string, text: string, a: number): Lyric => ({ id, text, sub: '', start: a, end: ce, y: null, size: null, color: null, words: null });
+  if (card.title.trim()) out.push({ ly: mk('card-t', card.title, cs), st: card.style, a: cs, b: ce });
+  if (card.subtitle.trim()) { const a = Math.min(ce - 0.2, cs + Math.max(0, card.subDelay)); out.push({ ly: mk('card-s', card.subtitle, a), st: card.subStyle, a, b: ce }); }
+  return out;
 }
-export async function cardPng(card: Card, st: LyricStyle, W: number, H: number): Promise<string> {
-  await ensureFonts(st);
+/** Darkening behind a card: fades in and out over half a second. */
+export function cardDim(card: Card, t: number, cs: number, ce: number): number {
+  return clamp(card.dim) * clamp(Math.min((t - cs) / 0.5, (ce - t) / 0.5));
+}
+export function cardDimPng(card: Card, W: number, H: number): string {
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
-  drawCard(c.getContext('2d')!, card, st, W, H, 1);
+  const g = c.getContext('2d')!;
+  g.fillStyle = `rgba(0,0,0,${clamp(card.dim)})`;
+  g.fillRect(0, 0, W, H);
   return strip(c.toDataURL('image/png'));
 }

@@ -5,7 +5,8 @@ import { Api } from '../core/tauri';
 import { Exporter } from '../core/exporter';
 import { lyricsFromSync, lyricsFromTagText, makeLyrics, parseLrc, parseSrt, splitLines, timed } from '../core/lyrics';
 import { readId3Lyrics } from '../core/id3';
-import { Lyric } from '../core/models';
+import { Lyric, trackOf } from '../core/models';
+import { ENTER_ANIMS } from '../ui/style-editor';
 import { wordsOf } from '../core/overlay';
 import { Icon } from '../ui/icons';
 
@@ -54,7 +55,28 @@ const parseT = (v: string): number | null => {
     <div class="row wrap">
       <button class="sm" (click)="pair()" title="Join line 1+2, 3+4, 5+6 ... into two-line rows"><ve-icon name="pair" [size]="14" /> Pair lines</button>
     </div>
-    <p class="mute small">Or type <b>|</b> between the two lines (first line | second line), or use <b>Join</b> on a row.</p>
+    <p class="mute small">Or type <b>|</b> between the two lines (first line | second line), or use <b>Join</b> on a row. Line 2 can appear later: set its time on the row.</p>
+    <label class="inl small" title="When on, Enter first times line 2 of the two-line row on screen, then moves to the next row">
+      <input type="checkbox" [checked]="store.tapLine2()" (change)="store.tapLine2.set($any($event.target).checked)" /> <kbd>Enter</kbd> also times line 2 of two-line rows</label>
+
+    <div class="sec">Lyric tracks</div>
+    <div class="trks">
+      @for (tr of store.doc().lyricTracks; track tr.id; let ti = $index) {
+        <span class="tk" [class.on]="tr.id === store.curTrackId()">
+          @if (renaming() === tr.id) {
+            <input class="rn" [value]="tr.name" (change)="store.renameLyricTrack(tr.id, $any($event.target).value); renaming.set('')" (blur)="renaming.set('')" (keydown.enter)="$any($event.target).blur()" aria-label="Track name" autofocus />
+          } @else {
+            <button type="button" class="tn" (click)="store.curTrack.set(tr.id)" (dblclick)="renaming.set(tr.id)" [title]="'New lines go to ' + tr.name + '. Double-click to rename.'">{{ tr.name }} <span class="mute">{{ countOn(tr.id) }}</span></button>
+          }
+          @if (store.doc().lyricTracks.length > 1) { <button type="button" class="tx2" (click)="store.removeLyricTrack(tr.id)" [attr.aria-label]="'Remove ' + tr.name" title="Remove this track (its lines move to another track)">×</button> }
+        </span>
+      }
+      <button type="button" class="tk add" (click)="store.addLyricTrack()" title="A new track has its own position, look and animation, and its lines can be on screen with other tracks">+ Track</button>
+    </div>
+    @if (store.doc().lyricTracks.length > 1) {
+      <button class="sm" (click)="store.spreadOverTracks()" title="Line 1 on track 1, line 2 on track 2, ... then back to track 1">Spread lines over tracks</button>
+      <p class="mute small">Lines on different tracks show at the same time, each with its own place and animation. Drag a line's block on the timeline to another track row.</p>
+    }
 
     <div class="sec">{{ store.doc().lyrics.length }} lines · {{ timedCount() }} timed</div>
     @for (l of store.doc().lyrics; track l.id; let i = $index) {
@@ -69,11 +91,27 @@ const parseT = (v: string): number | null => {
           <button class="sm ghost" (click)="play(l)" title="Play from here" aria-label="Play from this line">▶</button>
           <button class="sm ghost" (click)="store.moveLyric(l.id, -1)" aria-label="Move up">▲</button>
           <button class="sm ghost" (click)="store.moveLyric(l.id, 1)" aria-label="Move down">▼</button>
-          <button class="sm ghost danger" (click)="store.removeLyric(l.id)" aria-label="Delete line">×</button>
+          <button class="sm ghost danger" (click)="store.removeLyric(l.id)" aria-label="Delete line" title="Delete this line">×</button>
         </div>
+        @if (store.doc().lyricTracks.length > 1) {
+          <div class="trow"><span class="mute small">Track</span>
+            <select class="tsel" (change)="store.setLyricTrack(l.id, $any($event.target).value)" aria-label="Lyric track" title="Which lyric track this line is on (its position, look and animation)">
+              @for (tr of store.doc().lyricTracks; track tr.id) { <option [value]="tr.id" [selected]="trackId(l) === tr.id">{{ tr.name }}</option> }</select></div>
+        }
         <input class="tx tamil" [value]="l.text" (input)="store.updateLyric(l.id, {text: $any($event.target).value}, 'tx')" aria-label="Lyric text" placeholder="Lyric text" />
-        @if (store.doc().lyricStyle.showSub) {
+        @if (styleOf(l).showSub) {
           <input class="tx" [value]="l.sub" (input)="store.updateLyric(l.id, {sub: $any($event.target).value}, 'sub')" aria-label="English line" placeholder="English line (optional)" />
+        }
+        @for (sg of segRows(l); track sg.i) {
+          <div class="seg2">
+            <span class="mute small" [title]="'When line ' + (sg.i + 1) + ' of this row appears. Empty = together with line 1.'">Line {{ sg.i + 1 }} at</span>
+            <input class="t" [value]="f(sg.t)" (change)="setSegT(l, sg.i, $any($event.target).value)" placeholder="with 1" [attr.aria-label]="'Line ' + (sg.i + 1) + ' start time'" />
+            <button class="sm" (click)="store.setSegStart(l.id, sg.i, store.time())" title="Set to the playhead">S</button>
+            <select class="esel" (change)="store.setSegEnter(l.id, sg.i, $any($event.target).value)" [attr.aria-label]="'Line ' + (sg.i + 1) + ' animation'" title="Animation of this line ('Track' = same as the lyric track)">
+              <option value="" [selected]="!sg.enter">Track animation</option>
+              @for (a of enters; track a.v) { <option [value]="a.v" [selected]="sg.enter === a.v" [title]="a.d">{{ a.l }}</option> }
+            </select>
+          </div>
         }
         <div class="rb">
           <button class="sm ghost" (click)="addBelow(l)" title="Insert an empty line after this one">+ Below</button>
@@ -89,7 +127,7 @@ const parseT = (v: string): number | null => {
             <span class="mute small">This line only:</span>
             <label class="small">Size <input type="number" min="30" max="250" [value]="l.size ?? ''" placeholder="auto" (change)="ovr(l, 'size', $any($event.target).value)"></label>
             <label class="small">Height % <input type="number" min="5" max="95" [value]="l.y ?? ''" placeholder="auto" (change)="ovr(l, 'y', $any($event.target).value)"></label>
-            <input type="color" [value]="l.color ?? store.doc().lyricStyle.color" (input)="store.updateLyric(l.id, {color: $any($event.target).value}, 'col')" aria-label="Line colour" />
+ <input type="color" [value]="l.color ?? styleOf(l).color" (input)="store.updateLyric(l.id, {color: $any($event.target).value}, 'col')" aria-label="Line colour" />
             <button class="sm" (click)="store.updateLyric(l.id, {size: null, y: null, color: null})">Reset</button>
           </div>
         }
@@ -108,16 +146,27 @@ const parseT = (v: string): number | null => {
     .ly{border:1px solid var(--line);background:var(--bg2);border-radius:8px;padding:6px;margin-bottom:6px;display:grid;gap:4px}
     .ly.cur{border-color:var(--ok)}
     .ly.sel{border-color:var(--ac);background:var(--acbg)}
-    .r1{display:flex;gap:2px;align-items:center}
-    .r1 button.sm{padding:2px 5px}
+    .r1{display:flex;gap:2px;align-items:center;min-width:0}
+    .r1 button.sm{padding:2px 4px;min-width:0}
+    .r1 .sp{flex:1;min-width:0}
     .n{min-width:22px;color:var(--mute)}
-    .t{width:58px;font-variant-numeric:tabular-nums;padding:3px 4px;font-size:12px}
+    .t{width:54px;font-variant-numeric:tabular-nums;padding:3px 3px;font-size:12px}
     .tx{width:100%;padding:4px 7px}
     .tamil{font-family:"Noto Sans Tamil","Nirmala UI",sans-serif;font-size:14px}
     .ov{flex-wrap:wrap;padding-top:2px}
     .rb{display:flex;gap:2px;align-items:center;flex-wrap:wrap}
     .rb button{font-size:11px;color:var(--mute)}
     .wt{font-size:10px;color:var(--warn);margin-left:auto;padding:0 4px}.wt.full{color:var(--ok)}
+    .trow,.seg2{display:flex;gap:4px;align-items:center}
+    .tsel,.esel{padding:2px 4px;font-size:12px;flex:1;min-width:0}
+    .inl{display:flex;gap:6px;align-items:center;margin:4px 0}
+    .trks{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px}
+    .tk{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:99px;background:var(--bg2);overflow:hidden}
+    .tk.on{border-color:var(--ac);background:var(--acbg)}
+    .tk .tn{border:0;background:transparent;padding:3px 10px;font-size:12px}
+    .tk .rn{width:90px;padding:2px 6px;font-size:12px;border:0}
+    .tk .tx2{border:0;background:transparent;padding:3px 8px 3px 2px;color:var(--mute)}
+    button.tk.add{padding:3px 10px;font-size:12px;border-style:dashed;color:var(--mute)}
     .ov input[type=number]{width:62px;padding:3px 5px}
   `],
 })
@@ -222,7 +271,23 @@ export class LyricsPanel {
     if (!l.words?.some((w) => w != null)) return null;
     return { n: wordsOf(l.text).length, done: l.words.filter((w) => w != null).length };
   }
-  select(l: Lyric) { this.store.selection.set({ type: 'lyric', id: l.id }); }
+  enters = ENTER_ANIMS;
+  styleOf(l: Lyric) { return trackOf(this.store.doc(), l).style; }
+  trackId(l: Lyric) { return trackOf(this.store.doc(), l).id; }
+  countOn(id: string) { const n = this.store.doc().lyrics.filter((l) => this.trackId(l) === id).length; return n ? n : ''; }
+  renaming = signal('');
+  /** The later lines of a two-line row, with their own start time and animation. */
+  segRows(l: Lyric) {
+    const n = l.text.split('|').length;
+    const out: { i: number; t: number | null; enter: string }[] = [];
+    for (let i = 1; i < n; i++) out.push({ i, t: l.segStarts?.[i] ?? null, enter: l.segEnters?.[i] ?? '' });
+    return out;
+  }
+  setSegT(l: Lyric, i: number, v: string) { const t = parseT(v); this.store.setSegStart(l.id, i, t); }
+  select(l: Lyric) {
+    if (l.track) this.store.curTrack.set(l.track);
+    this.store.selection.set({ type: 'lyric', id: l.id });
+  }
   goto(l: Lyric) { if (l.start != null) this.engine.seek(l.start); }
   play(l: Lyric) { if (l.start != null) this.engine.seek(Math.max(0, l.start - 1)); this.engine.play(); }
   setT(l: Lyric, k: 'start' | 'end', v: string) { const t = parseT(v); this.store.updateLyric(l.id, { [k]: t == null ? null : +t.toFixed(2) } as Partial<Lyric>); }

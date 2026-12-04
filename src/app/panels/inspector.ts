@@ -3,8 +3,8 @@ import { Store } from '../core/store';
 import { Api } from '../core/tauri';
 import { Slider } from '../ui/ui';
 import { Icon } from '../ui/icons';
-import { StyleEditor } from '../ui/style-editor';
-import { Corner, Effect, Fit, LyricStyle, TransKind, Transition, defaultEffect } from '../core/models';
+import { ENTER_ANIMS, StyleEditor } from '../ui/style-editor';
+import { Corner, Effect, Fit, LyricStyle, TransKind, Transition, defaultEffect, trackOf } from '../core/models';
 
 export const TRANSITIONS: { v: TransKind; l: string }[] = [
   { v: 'fade', l: 'Fade from black' }, { v: 'flash', l: 'Flash (white)' }, { v: 'dissolve', l: 'Dissolve' },
@@ -51,6 +51,16 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
               <ve-slider label="Darkness" [value]="c.darkness" [min]="0" [max]="0.85" [step]="0.01" [def]="0" [scale]="100" unit="%" (changed)="store.setClip(c.id, {darkness: $event}, 'dk')" />
             </div>
             <p class="mute small">Darkness helps white lyrics stand out. Left / right and Up / down move the picture when it is zoomed or cropped.</p>
+            <div class="sec">Picture in picture</div>
+            <label class="inl"><input type="checkbox" [checked]="c.pip" (change)="store.setPip(c.id, $any($event.target).checked)" /> Place it in a box instead of filling the screen</label>
+            @if (c.pip) {
+              <div class="field" style="margin-top:8px">
+                <ve-slider label="Box size" [value]="c.boxW" [min]="0.05" [max]="1.5" [step]="0.01" [def]="0.4" [scale]="100" unit="%" (changed)="store.setClip(c.id, {boxW: $event}, 'bw')" />
+                <ve-slider label="Left / right" [value]="c.boxX" [min]="-0.2" [max]="1.2" [step]="0.005" [def]="0.5" [scale]="100" unit="%" (changed)="store.setClip(c.id, {boxX: $event}, 'bx')" />
+                <ve-slider label="Up / down" [value]="c.boxY" [min]="-0.2" [max]="1.2" [step]="0.005" [def]="0.5" [scale]="100" unit="%" (changed)="store.setClip(c.id, {boxY: $event}, 'by')" />
+              </div>
+            }
+            <p class="mute small">Or drag the picture on the player, and pull its corner to make it smaller. Put it on Video 2 to place it over the background.</p>
           }
           <div class="sec">Time</div>
           <div class="field"><label>Start</label><input [value]="f(c.start)" (change)="setStart($any($event.target).value)" aria-label="Start on timeline" /></div>
@@ -131,7 +141,11 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
               <ve-slider label="Fade in" [value]="c.fadeIn" [min]="0" [max]="10" [step]="0.1" [def]="0" [decimals]="1" unit=" s" (changed)="store.setClip(c.id, {fadeIn: $event}, 'fi')" />
               <ve-slider label="Fade out" [value]="c.fadeOut" [min]="0" [max]="10" [step]="0.1" [def]="0" [decimals]="1" unit=" s" (changed)="store.setClip(c.id, {fadeOut: $event}, 'fo')" />
             </div>
-            <p class="mute small">The preview plays volume up to 100%. Export applies the full value (up to 200%).</p>
+            <div class="row"><button type="button" (click)="store.normalize(c.id)" title="Sets the volume so the loudest moment is just below full">Normalize volume</button>
+              @if (c.volPts?.length) { <button type="button" class="sm" (click)="store.setClip(c.id, {volPts: null})" title="Remove all volume points of this clip">Clear volume points ({{ c.volPts!.length }})</button> }</div>
+            <p class="mute small">Volume points: double-click the waveform of the selected clip to add a point, drag it up or down, right-click it to remove it. Use them to lower the music under a voice-over.</p>
+            <p class="mute small">Cut a part: drag across the lower half of the waveform to pick it, then press <kbd>Delete</kbd>. <kbd>Ctrl+C</kbd> copies it, <kbd>Ctrl+V</kbd> pastes it at the playhead.</p>
+            <p class="mute small">The player plays volume up to 100%. Export applies the full value (up to 200%).</p>
           } @else { <p class="mute">This file has no sound.</p> }
           <div class="sec">Video sound</div>
           <button type="button" (click)="store.setMuteAllVideoAudio(true)">Mute all video sound</button>
@@ -142,33 +156,113 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
       @if (tab() === 'text') {
         <div class="sec">{{ t.kind === 'sticker' ? 'Sticker' : 'Text' }}</div>
         <textarea rows="2" [value]="t.text" (input)="store.updateTitle(t.id, {text: $any($event.target).value}, 'tt')" aria-label="Text" [style.fontFamily]="'\\'' + t.style.font + '\\', Nirmala UI'"></textarea>
-        <p class="mute small" style="margin-top:2px">Type | for a line break. Drag the text on the preview to move it.</p>
+        <p class="mute small" style="margin-top:2px">Type <b>|</b> between lines (Song name | Singer). Type <b>*word*</b> to colour a word. Drag the text on the player to move it; pull a corner to resize.</p>
         <div class="field"><label>Start</label><input [value]="f(t.start)" (change)="titleTime('start', $any($event.target).value)" aria-label="Start" /></div>
         <div class="field"><label>End</label><input [value]="f(t.end)" (change)="titleTime('end', $any($event.target).value)" aria-label="End" /></div>
         <div class="sec">Look</div>
         <ve-style-editor [s]="t.style" [kind]="t.kind === 'sticker' ? 'sticker' : 'title'" part="text" (patch)="store.setTitleStyle(t.id, $event)" />
       } @else {
         <ve-style-editor [s]="t.style" [kind]="t.kind === 'sticker' ? 'sticker' : 'title'" part="anim" (patch)="store.setTitleStyle(t.id, $event)" />
+        @if (titleLines().length > 1) {
+          <div class="sec">Each line</div>
+          <p class="mute small" style="margin-top:0">Give each line its own moment and animation, e.g. the song name first and the singer 1.5 s later.</p>
+          @for (ln of titleLines(); track $index; let i = $index) {
+            <div class="line">
+              <div class="lt"><b>Line {{ i + 1 }}</b> <span class="mute">{{ ln }}</span></div>
+              @if (i > 0) {
+                <div class="field"><ve-slider label="Appears after" [value]="t.segs?.[i]?.delay ?? 0" [min]="0" [max]="Math.max(0.5, t.end - t.start - 0.2)" [step]="0.1" [def]="0" [decimals]="1" unit=" s" (changed)="store.setTitleSeg(t.id, i, {delay: $event})" /></div>
+              }
+              <div class="field"><label>Enter</label>
+                <select (change)="store.setTitleSeg(t.id, i, {enter: $any($event.target).value})" [attr.aria-label]="'Enter animation of line ' + (i + 1)">
+                  <option value="" [selected]="!(t.segs?.[i]?.enter)">Same as above</option>
+                  @for (a of enters; track a.v) { <option [value]="a.v" [selected]="t.segs?.[i]?.enter === a.v" [title]="a.d">{{ a.l }}</option> }</select></div>
+            </div>
+          }
+        }
       }
       <div class="sec">Actions</div>
       <div class="row">
-        <button type="button" (click)="store.duplicateTitle(t.id)"><ve-icon name="copy" [size]="14" /> Duplicate</button>
-        <button type="button" (click)="applyToLyrics(t.style)" title="Use this look for the lyrics too">Use look for lyrics</button>
+        <button type="button" (click)="store.duplicateTitle(t.id)"><ve-icon name="copy" [size]="14" /> Duplicate <kbd>Ctrl+D</kbd></button>
+        <button type="button" (click)="applyToLyrics(t.style)" title="Use this look for the selected lyric track too">Use look for lyrics</button>
         <button type="button" class="danger" (click)="store.removeTitle(t.id)"><ve-icon name="trash" [size]="14" /> Delete</button>
       </div>
+    } }
+    @case ('brand') {
+      <p class="mute small" style="margin-top:0">Saved for every project. Drag the logo on the player to place it anywhere; pull a corner to resize it.</p>
+      <div class="field"><label>Logo picture</label>
+        <div class="row"><button type="button" (click)="pickLogo()">{{ b().logoPath ? 'Change picture' : 'Choose picture' }}</button>
+          @if (b().logoPath) { <button type="button" class="sm ghost danger" (click)="store.setBranding({logoPath: ''})" aria-label="Remove logo" title="Remove the logo picture">×</button> }
+          <label class="inl small"><input type="checkbox" [checked]="b().showLogo" (change)="store.setBranding({showLogo: $any($event.target).checked})" /> Show</label></div></div>
+      <div class="field"><label>Channel name</label>
+        <div class="row"><input [value]="b().channelName" (input)="store.setBranding({channelName: $any($event.target).value})" placeholder="Your channel" aria-label="Channel name" />
+          <label class="inl small"><input type="checkbox" [checked]="b().showChannel" (change)="store.setBranding({showChannel: $any($event.target).checked})" /> Show</label></div></div>
+      <div class="field">
+        <ve-slider label="Size" [value]="b().size" [min]="2" [max]="60" [def]="7" unit="%" (changed)="store.setBranding({size: $event})" />
+        <ve-slider label="Opacity" [value]="b().opacity" [min]="0.1" [max]="1" [step]="0.05" [def]="0.85" [scale]="100" unit="%" (changed)="store.setBranding({opacity: $event})" />
+      </div>
+      @if (b().x != null) {
+        <div class="field">
+          <ve-slider label="Left / right" [value]="b().x ?? 50" [min]="2" [max]="98" [step]="0.5" [def]="50" unit="%" (changed)="store.setBranding({x: $event})" />
+          <ve-slider label="Up / down" [value]="b().y ?? 50" [min]="2" [max]="98" [step]="0.5" [def]="50" unit="%" (changed)="store.setBranding({y: $event})" />
+        </div>
+      }
+      <div class="field"><label>Snap to corner</label>
+        <div class="seg">
+          @for (c of corners; track c.v) { <button type="button" [class.on]="b().x == null && b().corner === c.v" (click)="store.setBranding({corner: c.v, x: null, y: null})" [title]="c.l">{{ c.s }}</button> }
+        </div></div>
+      <div class="field"><label>Copyright line</label>
+        <div class="row"><input [value]="b().copyright" (input)="store.setBranding({copyright: $any($event.target).value})" placeholder="© Your Channel 2026" aria-label="Copyright line" />
+        <label class="inl small"><input type="checkbox" [checked]="b().showCopyright" (change)="store.setBranding({showCopyright: $any($event.target).checked})" /> Show</label></div></div>
+      <p class="mute small">A copyright line on the video is only a notice. It does not give you rights to music or clips you do not own.</p>
+    }
+    @case ('card') { @if (card(); as cd) {
+      @if (tab() === 'text') {
+        <div class="field"><label>Show</label><label class="inl"><input type="checkbox" [checked]="cd.c.enabled" (change)="setCard(cd.key, {enabled: $any($event.target).checked})" /> {{ cd.key === 'intro' ? 'Intro card at the start' : 'End card at the end' }}</label></div>
+        <div class="field"><label>Title</label><input [value]="cd.c.title" (input)="setCard(cd.key, {title: $any($event.target).value})" [placeholder]="cd.key === 'intro' ? 'Song name' : 'Thanks for watching'" aria-label="Card title" /></div>
+        <div class="field"><label>Subtitle</label><input [value]="cd.c.subtitle" (input)="setCard(cd.key, {subtitle: $any($event.target).value})" [placeholder]="cd.key === 'intro' ? 'Singer · music · lyrics' : 'Subscribe for more'" aria-label="Card subtitle" /></div>
+        <div class="field">
+          <ve-slider label="Length" [value]="cd.c.duration" [min]="1" [max]="15" [step]="0.5" [def]="cd.key === 'intro' ? 4 : 5" [decimals]="1" unit=" s" (changed)="setCard(cd.key, {duration: $event})" />
+          <ve-slider label="Subtitle after" [value]="cd.c.subDelay" [min]="0" [max]="Math.max(0.5, cd.c.duration - 0.5)" [step]="0.1" [def]="0.6" [decimals]="1" unit=" s" (changed)="setCard(cd.key, {subDelay: $event})" />
+          <ve-slider label="Darken picture" [value]="cd.c.dim" [min]="0" [max]="0.9" [step]="0.05" [def]="0.6" [scale]="100" unit="%" (changed)="setCard(cd.key, {dim: $event})" />
+        </div>
+        <div class="seg" style="margin:6px 0 10px">
+          <button type="button" [class.on]="cd.which === 'style'" (click)="pickCardPart('t')">Title look</button>
+          <button type="button" [class.on]="cd.which === 'subStyle'" (click)="pickCardPart('s')">Subtitle look</button>
+        </div>
+        <ve-style-editor [s]="cd.st" kind="title" part="text" (patch)="setCardStyle($event)" />
+      } @else {
+        <div class="seg" style="margin-bottom:10px">
+          <button type="button" [class.on]="cd.which === 'style'" (click)="pickCardPart('t')">Title</button>
+          <button type="button" [class.on]="cd.which === 'subStyle'" (click)="pickCardPart('s')">Subtitle</button>
+        </div>
+        <ve-style-editor [s]="cd.st" kind="title" part="anim" (patch)="setCardStyle($event)" />
+      }
     } }
     @default {
       @switch (tab()) {
         @case ('text') {
-          <p class="mute small" style="margin-top:0">These settings apply to every lyric line. Change one line's size, height or colour by selecting it in the Lyrics list.</p>
-          <ve-style-editor [s]="ls()" kind="lyrics" part="text" (patch)="setStyle($event)" />
+          <div class="trks">
+            @for (tr of store.doc().lyricTracks; track tr.id) {
+              <button type="button" class="tk" [class.on]="tr.id === curTrack().id" (click)="store.curTrack.set(tr.id)" [title]="'Edit the look of ' + tr.name">{{ tr.name }}</button>
+            }
+            <button type="button" class="tk add" (click)="store.addLyricTrack()" title="Add a lyric track with its own position, look and animation">+ Track</button>
+          </div>
+          <p class="mute small" style="margin-top:0">Settings for every line on <b>{{ curTrack().name }}</b>. Drag a lyric on the player to move its track; pull a corner to resize.</p>
+          <ve-style-editor [s]="curTrack().style" kind="lyrics" part="text" (patch)="setStyle($event)" />
         }
-        @case ('anim') { <ve-style-editor [s]="ls()" kind="lyrics" part="anim" (patch)="setStyle($event)" /> }
+        @case ('anim') {
+          <div class="trks">
+            @for (tr of store.doc().lyricTracks; track tr.id) {
+              <button type="button" class="tk" [class.on]="tr.id === curTrack().id" (click)="store.curTrack.set(tr.id)">{{ tr.name }}</button>
+            }
+          </div>
+          <ve-style-editor [s]="curTrack().style" kind="lyrics" part="anim" (patch)="setStyle($event)" />
+        }
         @case ('project') {
           <div class="sec">Video shape</div>
           <div class="seg">
-            <button type="button" [class.on]="store.doc().aspect === '16:9'" (click)="setAspect('16:9')">Wide 16:9</button>
-            <button type="button" [class.on]="store.doc().aspect === '9:16'" (click)="setAspect('9:16')">Tall 9:16</button>
+            <button type="button" [class.on]="store.doc().aspect === '16:9'" (click)="setAspect('16:9')" title="YouTube, TV, computer">Wide 16:9</button>
+            <button type="button" [class.on]="store.doc().aspect === '9:16'" (click)="setAspect('9:16')" title="Shorts, Reels, WhatsApp Status">Tall 9:16</button>
           </div>
           <div class="sec">Intro and end cards</div>
           @for (k of cardKeys; track k) {
@@ -177,32 +271,14 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
               @if (store.doc().cards[k].enabled) {
                 <input [value]="store.doc().cards[k].title" (input)="setCard(k, {title: $any($event.target).value})" [placeholder]="k === 'intro' ? 'Song name' : 'Thanks for watching'" aria-label="Card title" />
                 <input [value]="store.doc().cards[k].subtitle" (input)="setCard(k, {subtitle: $any($event.target).value})" [placeholder]="k === 'intro' ? 'Singer · music · lyrics' : 'Subscribe for more'" aria-label="Card subtitle" />
-                <div class="field" style="margin:0"><ve-slider label="Length" [value]="store.doc().cards[k].duration" [min]="1" [max]="10" [step]="0.5" [def]="k === 'intro' ? 4 : 5" [decimals]="1" unit=" s" (changed)="setCard(k, {duration: $event})" /></div>
+                <button type="button" class="sm" (click)="editCard(k)" title="Font, colours, size and animation of this card">Edit look and animation</button>
               }
             </div>
           }
           <div class="field" style="margin-top:8px"><ve-slider label="Fade in/out" [value]="store.doc().globalFade" [min]="0" [max]="3" [step]="0.1" [def]="0" [decimals]="1" unit=" s" (changed)="setFade($event)" /></div>
           <p class="mute small">Fade in/out applies to the whole video, picture and sound. Cards appear on the full video, not on Shorts.</p>
-
-          <div class="sec">Channel branding <span class="mute small">(saved for every project)</span></div>
-          <div class="field"><label>Channel name</label>
-            <div class="row"><input [value]="b().channelName" (input)="store.setBranding({channelName: $any($event.target).value})" placeholder="Your channel" aria-label="Channel name" />
-            <input type="checkbox" [checked]="b().showChannel" (change)="store.setBranding({showChannel: $any($event.target).checked})" aria-label="Show channel name" /></div></div>
-          <div class="field"><label>Logo</label>
-            <div class="row"><button type="button" (click)="pickLogo()">{{ b().logoPath ? 'Change logo' : 'Choose logo' }}</button>
-              @if (b().logoPath) { <button type="button" class="sm ghost danger" (click)="store.setBranding({logoPath: ''})" aria-label="Remove logo">×</button> }
-              <input type="checkbox" [checked]="b().showLogo" (change)="store.setBranding({showLogo: $any($event.target).checked})" aria-label="Show logo" /></div></div>
-          <div class="field"><label>Corner</label>
-            <select (change)="store.setBranding({corner: $any($event.target).value})" aria-label="Corner">
-              @for (c of corners; track c.v) { <option [value]="c.v" [selected]="b().corner === c.v">{{ c.l }}</option> }</select></div>
-          <div class="field">
-            <ve-slider label="Size" [value]="b().size" [min]="3" [max]="20" [def]="7" unit="%" (changed)="store.setBranding({size: $event})" />
-            <ve-slider label="Opacity" [value]="b().opacity" [min]="0.2" [max]="1" [step]="0.05" [def]="0.85" [scale]="100" unit="%" (changed)="store.setBranding({opacity: $event})" />
-          </div>
-          <div class="field"><label>Copyright line</label>
-            <div class="row"><input [value]="b().copyright" (input)="store.setBranding({copyright: $any($event.target).value})" placeholder="© Your Channel 2026" aria-label="Copyright line" />
-            <input type="checkbox" [checked]="b().showCopyright" (change)="store.setBranding({showCopyright: $any($event.target).checked})" aria-label="Show copyright line" /></div></div>
-          <p class="mute small">A copyright line on the video is only a notice. It does not give you rights to music or clips you do not own.</p>
+          <div class="sec">Logo and channel name</div>
+          <button type="button" (click)="store.selection.set({type: 'brand', id: 'brand'})" title="Logo picture, channel name, size, position and copyright line">Edit logo and channel name</button>
           <div class="sec">Tracks</div>
           @for (tr of store.doc().tracks; track tr.id) {
             <div class="trk"><span class="nm">{{ tr.name }}</span>
@@ -233,6 +309,12 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'audio' | 'text' | 'project';
     .card{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;display:grid;gap:6px;background:var(--bg2)}
     .inl{display:flex;gap:6px;align-items:center}
     .trk{display:flex;gap:8px;align-items:center;padding:3px 0}.nm{flex:1}
+    .trks{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+    .tk{padding:3px 10px;font-size:12px;border-radius:99px}
+    .tk.on{background:var(--acbg);border-color:var(--ac);color:var(--ac2)}
+    .tk.add{border-style:dashed;color:var(--mute)}
+    .line{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;background:var(--bg2)}
+    .lt{font-size:12px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     textarea{font-size:15px}
   `],
 })
@@ -247,7 +329,9 @@ export class Inspector {
   speeds = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
   trans = TRANSITIONS;
   cardKeys: ('intro' | 'outro')[] = ['intro', 'outro'];
-  corners: { v: Corner; l: string }[] = [{ v: 'tl', l: 'Top left' }, { v: 'tr', l: 'Top right' }, { v: 'bl', l: 'Bottom left' }, { v: 'br', l: 'Bottom right' }];
+  corners: { v: Corner; l: string; s: string }[] = [{ v: 'tl', l: 'Top left', s: '↖' }, { v: 'tr', l: 'Top right', s: '↗' }, { v: 'bl', l: 'Bottom left', s: '↙' }, { v: 'br', l: 'Bottom right', s: '↘' }];
+  readonly Math = Math;
+  enters = ENTER_ANIMS;
   tab = signal<Tab>('text');
   def = defaultEffect;
 
@@ -255,9 +339,22 @@ export class Inspector {
   t = computed(() => this.store.selectedTitle());
   media = computed(() => { const c = this.c(); return c ? this.store.media(c.mediaId) : undefined; });
   kind = computed(() => this.media()?.kind ?? 'video');
-  ls = computed(() => this.store.doc().lyricStyle);
+  curTrack = computed(() => trackOf(this.store.doc(), this.store.curTrackId()));
+  titleLines = computed(() => (this.t()?.text ?? '').split('|').map((x) => x.trim()));
+  card = computed(() => {
+    const s = this.store.selection();
+    if (s?.type !== 'card') return null;
+    const [k, w] = s.id.split(':') as ['intro' | 'outro', string];
+    const c = this.store.doc().cards[k];
+    if (!c) return null;
+    const which: 'style' | 'subStyle' = w === 's' ? 'subStyle' : 'style';
+    return { key: k, c, which, st: c[which] };
+  });
   b = computed(() => this.store.branding());
-  mode = computed<'clip' | 'title' | 'lyrics'>(() => (this.c() ? 'clip' : this.t() ? 'title' : 'lyrics'));
+  mode = computed<'clip' | 'title' | 'lyrics' | 'brand' | 'card'>(() => {
+    const s = this.store.selection();
+    return this.c() ? 'clip' : this.t() ? 'title' : s?.type === 'brand' ? 'brand' : s?.type === 'card' ? 'card' : 'lyrics';
+  });
   tabs = computed<{ id: Tab; l: string; icon: string }[]>(() => {
     const m = this.mode();
     if (m === 'clip') {
@@ -269,16 +366,19 @@ export class Inspector {
       if (k === 'video') out.push({ id: 'audio', l: 'Audio', icon: 'audio' });
       return out;
     }
-    if (m === 'title') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }];
+    if (m === 'title' || m === 'card') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }];
+    if (m === 'brand') return [{ id: 'text', l: 'Logo', icon: 'image' }];
     return [{ id: 'text', l: 'Lyrics text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'project', l: 'Project', icon: 'details' }];
   });
   headTitle = computed(() => {
     const m = this.mode();
     if (m === 'clip') return this.media()?.name ?? 'Clip';
     if (m === 'title') return this.t()!.kind === 'sticker' ? 'Sticker' : 'Text: ' + this.t()!.text;
+    if (m === 'brand') return 'Logo and channel name';
+    if (m === 'card') return this.card()?.key === 'outro' ? 'End card' : 'Intro card';
     return 'Lyrics and project';
   });
-  headIcon = computed(() => (this.mode() === 'clip' ? (this.kind() === 'audio' ? 'audio' : this.kind() === 'image' ? 'image' : 'video') : this.mode() === 'title' ? 'text' : 'lyrics'));
+  headIcon = computed(() => (this.mode() === 'clip' ? (this.kind() === 'audio' ? 'audio' : this.kind() === 'image' ? 'image' : 'video') : this.mode() === 'title' || this.mode() === 'card' ? 'text' : this.mode() === 'brand' ? 'image' : 'lyrics'));
 
   constructor() {
     // open the first tab when a different kind of item is selected
@@ -327,12 +427,21 @@ export class Inspector {
     else this.store.updateTitle(t.id, { end: Math.max(x, t.start + 0.1) });
   }
   applyToLyrics(st: LyricStyle) {
-    const keep = this.ls();
-    this.store.update((d) => { d.lyricStyle = { ...st, y: keep.y, x: keep.x, size: keep.size, showSub: keep.showSub, subFont: keep.subFont, box: null }; });
-    this.store.notify('Lyrics now use this look');
+    const tr = this.curTrack(), keep = tr.style;
+    this.store.update((d) => {
+      const t = d.lyricTracks.find((x) => x.id === tr.id);
+      if (t) t.style = { ...structuredClone(st), y: keep.y, x: keep.x, size: keep.size, showSub: keep.showSub, subFont: keep.subFont, box: null };
+    });
+    this.store.notify(tr.name + ' now uses this look');
   }
-  setStyle(p: Partial<LyricStyle>) { this.store.update((d) => { Object.assign(d.lyricStyle, p); }, 'style' + Object.keys(p).join()); }
-  setCard(k: 'intro' | 'outro', p: Partial<{ enabled: boolean; title: string; subtitle: string; duration: number }>) {
+  setStyle(p: Partial<LyricStyle>) { this.store.setTrackStyle(this.curTrack().id, p); }
+  editCard(k: 'intro' | 'outro') { this.store.selection.set({ type: 'card', id: k + ':t' }); }
+  pickCardPart(w: 't' | 's') { const cd = this.card(); if (cd) this.store.selection.set({ type: 'card', id: cd.key + ':' + w }); }
+  setCardStyle(p: Partial<LyricStyle>) {
+    const cd = this.card(); if (!cd) return;
+    this.store.update((d) => { Object.assign(d.cards[cd.key][cd.which], p); }, 'cst' + cd.key + cd.which + Object.keys(p).join());
+  }
+  setCard(k: 'intro' | 'outro', p: Partial<{ enabled: boolean; title: string; subtitle: string; duration: number; subDelay: number; dim: number }>) {
     this.store.update((d) => { Object.assign(d.cards[k], p); }, 'card' + k + Object.keys(p).join());
   }
   setFade(v: number) { this.store.update((d) => { d.globalFade = v; }, 'gf'); }

@@ -20,7 +20,15 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Trim, split (S), delete, repeat a part (L), duplicate (Ctrl+D), drag/rearrange
 - Per clip: speed 0.25×–4× (sound keeps pitch), Fill / Whole / Blurred sides, zoom, move, darkness, use part of the file (Start here / End here)
 - Filters gallery (13 looks), Adjust (brightness, contrast, saturation, hue, blur, B&W, sepia, vignette), transitions gallery (fade, flash, dissolve, slides)
-- Text and stickers on the video (Text row on the timeline), 12 text styles, drag them on the player
+- Text and stickers on the video (Text row on the timeline), 12 text styles; each line of a text can appear at its own time with its own animation
+- Click anything on the player (text, sticker, lyric track, card text, logo, picture) to move it, pull a corner to resize it, arrow keys to nudge; pictures can be picture-in-picture
+- Two-colour text: gradient, *starred* words in an accent colour, own colour for line 2
+- Lyric tracks: several tracks, each with its own place, look and animation; lines on different tracks show together; Spread lines over tracks
+- Intro and end cards with their own font, look and animation; subtitle can appear after the title
+- Logo and channel name anywhere on the frame, any size (2–60%)
+- Music editing: pick a part on the waveform and cut or copy it (gap closes, lyrics follow), paste at the playhead, volume points, normalize, click-free cuts
+- Copy and paste (Ctrl+C / Ctrl+V), pick several items with Ctrl+click
+- Six colour themes, large interface option, hover help on every control, shortcuts sheet (?) where every shortcut can be changed
 - Audio: MP3/WAV, multiple tracks, waveforms, volume, fade in/out; video sound muted by default
 - Lyrics: tap start / end / word (Enter, E, W), Karaoke (sung word colour and glow), word by word, two-line rows (| or Pair lines / Join / Split), import from song tags (text, LRC or timed SYLT), SRT and LRC import, SRT export
 - Lyric animations: fade, slide, zoom in/out, blur, bounce, word by word (rising); exits: fade, slide, shrink, blur. The export uses the same drawing code as the player.
@@ -31,7 +39,7 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Projects `.vedit`, autosave every 2 s, crash recovery, media relinking
 
 ## Shortcuts
-Space play/pause · S split · L repeat · T add text · Delete remove · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s)
+Press ? in the app to see them all and change any of them. Defaults: Space play/pause · S split · L repeat · T add text · Delete remove · Ctrl+C/V copy/paste · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s), or move the selected item on the player
 
 ## Known limits
 - Tested: UI in a browser harness; render pipeline against real FFmpeg (Linux). Not yet run: the Tauri window and installer on Windows.

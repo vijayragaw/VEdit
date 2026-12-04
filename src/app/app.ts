@@ -12,12 +12,16 @@ import { Inspector } from './panels/inspector';
 import { ExportPanel } from './panels/export-panel';
 import { FilterGallery, StickerGallery, TextGallery, TransitionGallery } from './panels/galleries';
 import { Icon } from './ui/icons';
+import { Tooltip } from './ui/tooltip';
+import { SettingsDialog } from './panels/settings-dialog';
+import { Settings, keyName } from './core/settings';
+import { Transform } from './core/transform';
 
 type LeftTab = 'media' | 'text' | 'stickers' | 'lyrics' | 'filters' | 'transitions' | 'shorts';
 
 @Component({
   selector: 'app-root',
-  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, Icon],
+  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, Icon, Tooltip, SettingsDialog],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -27,6 +31,10 @@ export class App implements OnInit {
   exporter = inject(Exporter);
   leftTab = signal<LeftTab>('media');
   exportOpen = signal(false);
+  settingsOpen = signal<'' | 'look' | 'keys'>('');
+  settings = inject(Settings);
+  tf = inject(Transform);
+  openSettings(t: 'look' | 'keys') { this.settingsOpen.set(t); }
   tlHeight = signal(300);
   recovery = signal<{ at: number } | null>(null);
   dropping = signal(false);
@@ -110,44 +118,68 @@ export class App implements OnInit {
   /* ------------------------------ shortcuts ------------------------------ */
   @HostListener('window:keydown', ['$event'])
   onKey(e: KeyboardEvent) {
+    if (this.settingsOpen()) return; // the settings dialog takes keys while it is open
     const t = e.target as HTMLElement;
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !['range', 'checkbox', 'color'].includes((t as HTMLInputElement).type);
+    const k = keyName(e);
+    const act = this.settings.actionFor(k);
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl) {
-      const k = e.key.toLowerCase();
-      if (k === 's') { e.preventDefault(); this.store.save(e.shiftKey); }
-      else if (k === 'o') { e.preventDefault(); this.open(); }
-      else if (k === 'n') { e.preventDefault(); this.newProject(); }
-      else if (k === 'i') { e.preventDefault(); this.importMedia(); }
-      else if (!typing && k === 'z') { e.preventDefault(); e.shiftKey ? this.store.redo() : this.store.undo(); }
-      else if (!typing && k === 'y') { e.preventDefault(); this.store.redo(); }
-      else if (!typing && k === 'd') { e.preventDefault(); const c = this.store.selectedClip(); if (c) this.store.duplicateClip(c.id); const t = this.store.selectedTitle(); if (t) this.store.duplicateTitle(t.id); }
-      else if (k === 'e') { e.preventDefault(); this.exportOpen.set(true); }
+    // while typing, only file shortcuts work (and the text box keeps its own copy, paste and undo)
+    if (typing && !(ctrl && ['new', 'open', 'save', 'saveAs', 'import', 'export'].includes(act))) return;
+    if (e.code === 'Escape') {
+      if (this.exportOpen()) this.exportOpen.set(false);
+      else if (this.store.range()) this.store.range.set(null);
+      else { this.store.selection.set(null); this.store.clearMulti(); }
       return;
     }
-    if (typing) return;
-    if (e.code === 'Escape' && this.exportOpen()) { this.exportOpen.set(false); return; }
-    if (/^Digit[1-7]$/.test(e.code) && !e.altKey) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
-    switch (e.code) {
-      case 'Space': e.preventDefault(); this.engine.toggle(); break;
-      case 'Enter': if (this.leftTab() === 'lyrics') { e.preventDefault(); this.tapStart(); } break;
-      case 'KeyE': if (this.leftTab() === 'lyrics') { e.preventDefault(); this.tapEnd(); } break;
-      case 'KeyW': if (this.leftTab() === 'lyrics') { e.preventDefault(); this.tapWord(); } break;
-      case 'KeyT': e.preventDefault(); this.store.addTitle('text', 'Title'); break;
-      case 'KeyS': e.preventDefault(); if (!this.store.splitAtPlayhead()) this.store.notify('Move the playhead over a clip first.'); break;
-      case 'KeyL': { const c = this.store.selectedClip(); if (c && this.store.media(c.mediaId)?.kind !== 'image') this.store.setLoop(c.id, !c.loop); break; }
-      case 'Delete': case 'Backspace': {
+    if (!ctrl && !e.altKey && /^Digit[1-7]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
+    // arrow keys move the selected text, logo or picture on the player
+    if (/^Arrow(Left|Right|Up|Down)$/.test(e.code) && !ctrl && this.tf.movable()) {
+      e.preventDefault();
+      const st = e.shiftKey ? 5 : 0.5;
+      this.tf.nudge(e.code === 'ArrowLeft' ? -st : e.code === 'ArrowRight' ? st : 0, e.code === 'ArrowUp' ? -st : e.code === 'ArrowDown' ? st : 0);
+      return;
+    }
+    if (!act) return;
+    const lyricsTab = this.leftTab() === 'lyrics';
+    if (['tapStart', 'tapEnd', 'tapWord'].includes(act) && !lyricsTab) return;
+    e.preventDefault();
+    switch (act) {
+      case 'play': this.engine.toggle(); break;
+      case 'back1': this.engine.seek(this.store.time() - 1); break;
+      case 'fwd1': this.engine.seek(this.store.time() + 1); break;
+      case 'back5': this.engine.seek(this.store.time() - 5); break;
+      case 'fwd5': this.engine.seek(this.store.time() + 5); break;
+      case 'home': this.engine.seek(0); break;
+      case 'end': this.engine.seek(this.store.duration()); break;
+      case 'split': if (!this.store.splitAtPlayhead()) this.store.notify('Move the playhead over a clip first.'); break;
+      case 'loop': { const c = this.store.selectedClip(); if (c && this.store.media(c.mediaId)?.kind !== 'image') this.store.setLoop(c.id, !c.loop); break; }
+      case 'delete': {
+        if (this.store.range()) { this.store.cutRange(); break; }
         const s = this.store.selection();
+        if (this.store.multi().length) { this.store.deletePicked(); break; }
         if (!s) break;
-        e.preventDefault();
         if (s.type === 'clip') this.store.removeClip(s.id); else if (s.type === 'lyric') this.store.removeLyric(s.id);
-        else if (s.type === 'title') this.store.removeTitle(s.id); else this.store.removeShort(s.id);
+        else if (s.type === 'title') this.store.removeTitle(s.id); else if (s.type === 'short') this.store.removeShort(s.id);
+        else if (s.type === 'brand') this.store.notify('Turn the logo off with its Show boxes on the right.');
         break;
       }
-      case 'ArrowLeft': e.preventDefault(); this.engine.seek(this.store.time() - (e.shiftKey ? 5 : 1)); break;
-      case 'ArrowRight': e.preventDefault(); this.engine.seek(this.store.time() + (e.shiftKey ? 5 : 1)); break;
-      case 'Home': e.preventDefault(); this.engine.seek(0); break;
-      case 'End': e.preventDefault(); this.engine.seek(this.store.duration()); break;
+      case 'duplicate': { const c = this.store.selectedClip(); if (c) this.store.duplicateClip(c.id); const ti = this.store.selectedTitle(); if (ti) this.store.duplicateTitle(ti.id); break; }
+      case 'copy': if (!this.store.copyPicked()) this.store.notify('Select clips, text or lyric lines first (Ctrl+click picks several).'); break;
+      case 'paste': if (!this.store.paste(this.store.time())) this.store.notify('Nothing copied yet.'); break;
+      case 'undo': this.store.undo(); break;
+      case 'redo': this.store.redo(); break;
+      case 'addText': this.store.addTitle('text', 'Title'); break;
+      case 'tapStart': this.tapStart(); break;
+      case 'tapEnd': this.tapEnd(); break;
+      case 'tapWord': this.tapWord(); break;
+      case 'new': this.newProject(); break;
+      case 'open': this.open(); break;
+      case 'save': this.store.save(); break;
+      case 'saveAs': this.store.save(true); break;
+      case 'import': this.importMedia(); break;
+      case 'export': this.exportOpen.set(true); break;
+      case 'help': this.openSettings('keys'); break;
     }
   }
   @HostListener('window:keyup', ['$event']) onKeyUp(e: KeyboardEvent) {

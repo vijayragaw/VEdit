@@ -63,7 +63,13 @@ export interface Clip {
   panX: number; // 0..1 (0.5 = centre)
   panY: number; // 0..1
   darkness: number; // 0..0.85
+  pip: boolean; // picture-in-picture: placed in a box instead of filling the frame
+  boxX: number; // box centre, 0..1 of the frame
+  boxY: number;
+  boxW: number; // box width, 0.05..1.5 of the frame width
+  volPts?: VolPoint[] | null; // volume points inside the clip (timeline seconds from clip start)
 }
+export interface VolPoint { t: number; v: number }
 export type Fit = 'cover' | 'contain' | 'blur';
 
 export interface Lyric {
@@ -76,7 +82,13 @@ export interface Lyric {
   size: number | null; // per-line size override (%)
   color: string | null;
   words?: (number | null)[] | null; // tapped word times (W key)
+  track?: string; // lyric track id (default: the first track)
+  segStarts?: (number | null)[] | null; // start time of each '|' line; [0] is the row start
+  segEnters?: (EnterAnim | '')[] | null; // enter animation per '|' line ('' = the style's)
 }
+
+/** A lyric track: its own position, look and animation; lines on different tracks can show together. */
+export interface LyricTrack { id: string; name: string; style: LyricStyle }
 
 export type EnterAnim =
   | 'none' | 'fade' | 'up' | 'down' | 'left' | 'right' | 'zin' | 'zout' | 'blur' | 'bounce' | 'word' | 'wordup' | 'karaoke';
@@ -107,7 +119,15 @@ export interface LyricStyle {
   glow: number; // 0..100 glow of sung words
   x: number; // % of width, centre of the text
   box: string | null; // background box colour behind the text (titles)
+  fill: 'solid' | 'gradient';
+  color2: string; // second gradient colour
+  gradDir: 'v' | 'h'; // top to bottom, or left to right
+  accentColor: string; // colour of *starred* words
+  line2Color: string | null; // colour of the second '|' line (null = same)
 }
+
+/** Delay and animation of one line of a multi-line title. */
+export interface TitleSeg { delay: number; enter: EnterAnim | '' }
 
 /** Text or sticker shown on the video for a time range (Titles row on the timeline). */
 export interface Title {
@@ -117,6 +137,7 @@ export interface Title {
   start: number;
   end: number;
   style: LyricStyle;
+  segs?: TitleSeg[] | null; // per '|' line: appear delay and animation
 }
 
 export interface Card {
@@ -124,6 +145,10 @@ export interface Card {
   title: string;
   subtitle: string;
   duration: number;
+  style: LyricStyle; // title look and animation
+  subStyle: LyricStyle; // subtitle look and animation
+  subDelay: number; // seconds after the title
+  dim: number; // darkening behind the card, 0..0.9
 }
 export interface Cards {
   intro: Card;
@@ -148,7 +173,7 @@ export interface Project {
   tracks: Track[];
   clips: Clip[];
   lyrics: Lyric[];
-  lyricStyle: LyricStyle;
+  lyricTracks: LyricTrack[];
   cards: Cards;
   shorts: Short[];
   titles: Title[];
@@ -164,12 +189,14 @@ export interface Branding {
   corner: Corner;
   size: number; // % of frame height
   opacity: number; // 0..1
+  x: number | null; // centre of the logo + name, % of width (null = use the corner)
+  y: number | null;
   copyright: string;
   showCopyright: boolean;
   font: string;
 }
 
-export type Selection = { type: 'clip' | 'lyric' | 'short' | 'title'; id: string } | null;
+export type Selection = { type: 'clip' | 'lyric' | 'short' | 'title' | 'brand' | 'card'; id: string } | null;
 
 
 export const defaultEffect = (): Effect => ({ brightness: 0, contrast: 1, saturation: 1, blur: 0, grayscale: false, sepia: false, vignette: false, hue: 0 });
@@ -180,7 +207,20 @@ export const defaultLyricStyle = (): LyricStyle => ({
   lineSpacing: 145, wordSpacing: 100, letterSpacing: 0, y: 50,
   enter: 'fade', enterDur: 0.5, exit: 'fade', exitDur: 0.3, showSub: true,
   shadowColor: '#000000', hiColor: '#ffd54a', glow: 40, x: 50, box: null,
+  fill: 'solid', color2: '#ffb347', gradDir: 'v', accentColor: '#ffd54a', line2Color: null,
 });
+
+export const defaultCardStyles = (): { style: LyricStyle; subStyle: LyricStyle } => ({
+  style: { ...defaultLyricStyle(), font: 'Baloo Thambi 2', size: 150, y: 44, enter: 'zin', enterDur: 0.8, exit: 'fade', exitDur: 0.5, showSub: false, shadow: 50 },
+  subStyle: { ...defaultLyricStyle(), font: 'Poppins', bold: false, size: 65, y: 60, enter: 'up', enterDur: 0.6, exit: 'fade', exitDur: 0.5, showSub: false, color: '#e6e6e6' },
+});
+const newCard = (title: string, duration: number): Card => ({ enabled: false, title, subtitle: '', duration, ...defaultCardStyles(), subDelay: 0.6, dim: 0.6 });
+
+/** Style of a lyric line's track. */
+export function trackOf(d: Project, l: Lyric | string | null | undefined): LyricTrack {
+  const id = typeof l === 'string' ? l : l?.track;
+  return d.lyricTracks.find((t) => t.id === id) ?? d.lyricTracks[0];
+}
 
 export const defaultTitleStyle = (kind: 'text' | 'sticker'): LyricStyle => ({
   ...defaultLyricStyle(), font: kind === 'sticker' ? 'Noto Sans Tamil' : 'Poppins', size: kind === 'sticker' ? 160 : 90,
@@ -190,10 +230,19 @@ export const defaultTitleStyle = (kind: 'text' | 'sticker'): LyricStyle => ({
 /** Fills in fields that older project files do not have. */
 export function migrateProject(d: Project): Project {
   const st = defaultLyricStyle();
-  d.lyricStyle = { ...st, ...d.lyricStyle };
+  const old = (d as any).lyricStyle as Partial<LyricStyle> | undefined;
+  d.lyricTracks = (d.lyricTracks?.length ? d.lyricTracks : [{ id: 'L1', name: 'Lyrics 1', style: { ...st, ...old } }])
+    .map((t) => ({ ...t, style: { ...st, ...t.style } }));
+  delete (d as any).lyricStyle;
+  const cs = defaultCardStyles();
+  for (const k of ['intro', 'outro'] as const) {
+    const c = d.cards[k] as Partial<Card>;
+    d.cards[k] = { ...newCard('', 4), ...c, style: { ...cs.style, ...c.style }, subStyle: { ...cs.subStyle, ...c.subStyle } } as Card;
+  }
   d.titles = (d.titles ?? []).map((t) => ({ ...t, style: { ...defaultTitleStyle(t.kind), ...t.style } }));
   d.clips.forEach((c) => {
     c.lead ??= 0; c.speed ??= 1; c.zoom ??= 1; c.panX ??= 0.5; c.panY ??= 0.5; c.darkness ??= 0;
+    c.pip ??= false; c.boxX ??= 0.5; c.boxY ??= 0.5; c.boxW ??= 0.4; c.volPts ??= null;
     c.effect = { ...defaultEffect(), ...c.effect };
   });
   d.lyrics.forEach((l) => { l.words ??= null; });
@@ -202,7 +251,7 @@ export function migrateProject(d: Project): Project {
 
 export const defaultBranding = (): Branding => ({
   channelName: '', showChannel: true, logoPath: '', showLogo: true, corner: 'br', size: 7, opacity: 0.85,
-  copyright: '', showCopyright: true, font: 'Inter',
+  copyright: '', showCopyright: true, font: 'Inter', x: null, y: null,
 });
 
 export const newProject = (): Project => ({
@@ -213,13 +262,27 @@ export const newProject = (): Project => ({
     { id: 'A1', kind: 'audio', name: 'Audio 1', muted: false },
     { id: 'A2', kind: 'audio', name: 'Audio 2', muted: false },
   ],
-  clips: [], lyrics: [], lyricStyle: defaultLyricStyle(),
-  cards: {
-    intro: { enabled: false, title: '', subtitle: '', duration: 4 },
-    outro: { enabled: false, title: 'Thanks for watching', subtitle: '', duration: 5 },
-  },
+  clips: [], lyrics: [], lyricTracks: [{ id: 'L1', name: 'Lyrics 1', style: defaultLyricStyle() }],
+  cards: { intro: newCard('', 4), outro: newCard('Thanks for watching', 5) },
   shorts: [], titles: [], customFonts: [],
 });
 
 export const uid = (): string =>
   (globalThis.crypto && 'randomUUID' in globalThis.crypto ? globalThis.crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 12);
+
+/** Every text style in a project: lyric tracks, titles and cards (to load their fonts). */
+export const projectStyles = (d: Project): LyricStyle[] => [
+  ...d.lyricTracks.map((t) => t.style), ...d.titles.map((t) => t.style),
+  d.cards.intro.style, d.cards.intro.subStyle, d.cards.outro.style, d.cards.outro.subStyle,
+];
+
+/** Volume multiplier from a clip's volume points at `local` seconds from its start. */
+export function envelopeAt(pts: VolPoint[] | null | undefined, local: number): number {
+  if (!pts?.length) return 1;
+  const p = [...pts].sort((a, b) => a.t - b.t);
+  if (local <= p[0].t) return p[0].v;
+  for (let i = 1; i < p.length; i++) {
+    if (local <= p[i].t) { const a = p[i - 1], b = p[i], q = (local - a.t) / Math.max(1e-6, b.t - a.t); return a.v + (b.v - a.v) * q; }
+  }
+  return p[p.length - 1].v;
+}

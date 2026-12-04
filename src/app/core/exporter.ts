@@ -2,11 +2,11 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { Api, FfStatus, JobView } from './tauri';
 import { Store } from './store';
 import { Clip, Short, uid } from './models';
-import { brandingPng, cardPng, hasBranding, lyricFrames, lyricPngAt, ensureFonts } from './overlay';
+import { brandingPng, cardDimPng, cardItems, hasBranding, lyricFrames, lyricPngAt, ensureStyles } from './overlay';
 import { contentEnd, effectiveClips, layerOf } from './timeline-util';
 import { effEnd, timed, titleAsLyric, toSrt } from './lyrics';
 import { dirname, join } from './pathutil';
-import { Lyric, LyricStyle } from './models';
+import { Lyric, LyricStyle, projectStyles, trackOf } from './models';
 
 export interface ExportSettings {
   res: 720 | 1080 | 2160;
@@ -96,12 +96,23 @@ export class Exporter {
     if (!rclips.length && !d.lyrics.some((l) => l.start != null) && !d.titles.length) throw new Error('Nothing to export yet. Add clips to the timeline first.');
 
     const overlays: unknown[] = [];
-    const st = d.lyricStyle;
-    await ensureFonts(st, [this.store.branding().font, ...d.titles.map((t) => t.style.font)]);
-    // every lyric line and every title becomes one overlay: a still PNG, or a short frame list while it animates
+    await ensureStyles(projectStyles(d), [this.store.branding().font]);
+    // every lyric line, title and card text becomes one overlay: a still PNG, or a short frame list while it animates
     const items: { ly: Lyric; st: LyricStyle; a: number; b: number; tag: string }[] = [];
+    if (!o.short && !o.still) {
+      const full = contentEnd(d);
+      const { intro, outro } = d.cards;
+      const cards: [typeof intro, number, number, string][] = [];
+      if (intro.enabled && (intro.title.trim() || intro.subtitle.trim())) cards.push([intro, 0, Math.min(intro.duration, Math.max(full, intro.duration)), 'intro']);
+      if (outro.enabled && (outro.title.trim() || outro.subtitle.trim())) cards.push([outro, Math.max(0, full - outro.duration), full, 'outro']);
+      for (const [card, cs, ce, key] of cards) {
+        if (ce <= o.start || cs >= o.end) continue;
+        if (card.dim > 0.005) overlays.push({ path: await Api.writeOverlay(id, key + 'dim', cardDimPng(card, W, H)), start: cs, end: ce, x: 0, y: 0, fadeIn: 0.5, fadeOut: 0.5 });
+        for (const it of cardItems(card, cs, ce)) items.push({ ...it, tag: key });
+      }
+    }
     for (const ly of timed(d.lyrics).filter((l) => l.text.trim())) {
-      items.push({ ly, st, a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly' });
+      items.push({ ly, st: trackOf(d, ly).style, a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly' });
     }
     for (const ti of d.titles.filter((x) => x.text.trim())) items.push({ ly: titleAsLyric(ti), st: ti.style, a: ti.start, b: ti.end, tag: 'ti' });
     const shown = items.filter((it) => it.b > o.start && it.a < o.end);
@@ -138,14 +149,6 @@ export class Exporter {
       const b64 = await brandingPng(br, W, H);
       if (b64) overlays.push({ path: await Api.writeOverlay(id, 'branding', b64), start: o.start, end: o.end, x: 0, y: 0, fadeIn: 0, fadeOut: 0 });
     }
-    if (!o.short && !o.still) {
-      const full = contentEnd(d);
-      const { intro, outro } = d.cards;
-      if (intro.enabled && (intro.title.trim() || intro.subtitle.trim()) && o.start < intro.duration)
-        overlays.push({ path: await Api.writeOverlay(id, 'intro', await cardPng(intro, st, W, H)), start: 0, end: Math.min(intro.duration, full), x: 0, y: 0, fadeIn: 0.5, fadeOut: 0.5 });
-      if (outro.enabled && (outro.title.trim() || outro.subtitle.trim()) && o.end > full - outro.duration)
-        overlays.push({ path: await Api.writeOverlay(id, 'outro', await cardPng(outro, st, W, H)), start: Math.max(0, full - outro.duration), end: full, x: 0, y: 0, fadeIn: 0.5, fadeOut: 0.5 });
-    }
     const output = await this.freeName(o.base, o.ext ?? 'mp4');
     const req = {
       id, name: o.name, output, width: W, height: H, fps: s.fps, start: o.start, end: o.end,
@@ -162,6 +165,8 @@ export class Exporter {
       hasAudio, audioOn: c.audioOn && !trackMuted, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
       transitionIn: c.transitionIn, transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
       speed: kind === 'image' ? 1 : c.speed || 1, zoom: c.zoom || 1, panX: c.panX ?? 0.5, panY: c.panY ?? 0.5, darkness: c.darkness || 0,
+      pip: !!c.pip, boxX: c.boxX ?? 0.5, boxY: c.boxY ?? 0.5, boxW: c.boxW ?? 0.4,
+      volPts: (c.volPts ?? []).slice().sort((a, b) => a.t - b.t),
     };
   }
 

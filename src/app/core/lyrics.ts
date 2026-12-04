@@ -3,11 +3,12 @@ import { Lyric, Title, uid } from './models';
 /** Lyrics that have a start time, in time order. */
 export const timed = (ls: Lyric[]) => ls.filter((l) => l.start != null).sort((a, b) => a.start! - b.start!);
 
-/** End time of a line: its own end, else the next line's start, else 4 s (or the project end). */
+/** End time of a line: its own end, else the next line's start on the same lyric track, else 4 s (or the project end). */
 export function effEnd(ls: Lyric[], l: Lyric, total: number): number {
   if (l.start == null) return 0;
   if (l.end != null) return l.end;
-  const next = timed(ls).find((x) => x.start! > l.start!);
+  const tr = l.track ?? '';
+  const next = timed(ls).find((x) => x.start! > l.start! && (x.track ?? '') === tr);
   if (next) return next.start!;
   return Math.max(l.start + 0.5, Math.min(total > l.start ? total : Infinity, l.start + 4));
 }
@@ -64,12 +65,16 @@ export function parseSrt(text: string): Lyric[] {
 }
 
 /** A title drawn with the lyric renderer. */
-export const titleAsLyric = (t: Title): Lyric => ({ id: t.id, text: t.text, sub: '', start: t.start, end: t.end, y: null, size: null, color: null, words: null });
+export const titleAsLyric = (t: Title): Lyric => ({
+  id: t.id, text: t.text, sub: '', start: t.start, end: t.end, y: null, size: null, color: null, words: null,
+  segStarts: t.segs?.map((g, i) => (i === 0 ? t.start : t.start + Math.max(0, g?.delay ?? 0))) ?? null,
+  segEnters: t.segs?.map((g) => g?.enter ?? '') ?? null,
+});
 
 /** Joins rows i and i+1 into one two-line row (the | marks the break). */
 export function joinRows(a: Lyric, b: Lyric): Lyric {
   const clean = (s: string) => s.replace(/\s*\|\s*/g, ' ').trim();
-  return { ...a, text: clean(a.text) + ' | ' + clean(b.text), sub: [a.sub, b.sub].filter((x) => x.trim()).map(clean).join(' | '), end: b.end ?? a.end, words: null };
+  return { ...a, text: clean(a.text) + ' | ' + clean(b.text), sub: [a.sub, b.sub].filter((x) => x.trim()).map(clean).join(' | '), end: b.end ?? a.end, words: null, segStarts: null, segEnters: null };
 }
 
 /** LRC lyrics ("[01:23.45] line"). Returns null when the text has no LRC times. */

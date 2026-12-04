@@ -2,8 +2,8 @@ import { Injectable, computed, signal } from '@angular/core';
 import { Api } from './tauri';
 import { dirname, join, relative, resolve } from './pathutil';
 import {
-  Branding, Clip, Lyric, MediaItem, Project, Selection, Short, Title, Track, defaultBranding, defaultEffect, defaultTitleStyle,
-  migrateProject, newProject, uid,
+  Branding, Clip, EnterAnim, Lyric, LyricStyle, LyricTrack, MediaItem, Project, Selection, Short, Title, Track, defaultBranding, defaultEffect,
+  defaultTitleStyle, migrateProject, newProject, trackOf, uid,
 } from './models';
 import { effEnd, joinRows, makeLyrics, timed } from './lyrics';
 import { wordsOf } from './overlay';
@@ -16,6 +16,17 @@ export class Store {
   readonly path = signal('');
   readonly dirty = signal(false);
   readonly selection = signal<Selection>(null);
+  /** Extra items picked with Ctrl+click (the main pick stays in `selection`). */
+  readonly multi = signal<{ type: 'clip' | 'title' | 'lyric'; id: string }[]>([]);
+  /** Lyric track whose look the right panel edits. */
+  readonly curTrack = signal('L1');
+  /** Part of an audio clip picked on its waveform (timeline seconds). */
+  readonly range = signal<{ clipId: string; a: number; b: number } | null>(null);
+  /** Moving or cutting the song also moves the lyrics, text and Shorts after that point. */
+  readonly moveWithSong = signal(true);
+  /** Enter also times the second line of two-line rows. */
+  readonly tapLine2 = signal(false);
+  private clipboard: { kind: 'items'; clips: Clip[]; titles: Title[]; lyrics: Lyric[]; t0: number } | { kind: 'audio'; clip: Clip; len: number } | null = null;
   readonly time = signal(0);
   readonly playing = signal(false);
   readonly activeShort = signal<string | null>(null);
@@ -125,7 +136,7 @@ export class Store {
     if (s) {
       const d = this.doc();
       const ok = s.type === 'clip' ? d.clips.some((c) => c.id === s.id) : s.type === 'lyric' ? d.lyrics.some((l) => l.id === s.id)
-        : s.type === 'title' ? d.titles.some((x) => x.id === s.id) : d.shorts.some((x) => x.id === s.id);
+        : s.type === 'title' ? d.titles.some((x) => x.id === s.id) : s.type === 'short' ? d.shorts.some((x) => x.id === s.id) : true;
       if (!ok) this.selection.set(null);
     }
     this.lastKey = '';
@@ -220,7 +231,7 @@ export class Store {
     const clip: Clip = {
       id: uid(), mediaId, track: tr.id, start: Math.max(0, start), inPoint: 0, region: len, lead: 0, length: len, loop: false,
       audioOn: m.kind === 'audio', volume: 1, fadeIn: 0, fadeOut: 0, transitionIn: null, transitionOut: null, effect: defaultEffect(), fit: 'cover',
-      speed: 1, zoom: 1, panX: 0.5, panY: 0.5, darkness: 0,
+      speed: 1, zoom: 1, panX: 0.5, panY: 0.5, darkness: 0, pip: false, boxX: 0.5, boxY: 0.5, boxW: 0.4, volPts: null,
     };
     this.update((d) => { d.clips.push(clip); });
     this.selection.set({ type: 'clip', id: clip.id });
@@ -356,6 +367,188 @@ export class Store {
     return c.loop && c.region > 0 ? c.inPoint + ((local + c.lead) % c.region) : c.inPoint + local;
   }
 
+  /** Turn picture-in-picture on (keeps the picture where it is) or off (fills the frame again). */
+  setPip(id: string, on: boolean, box?: { x: number; y: number; w: number }) {
+    this.update((d) => {
+      const c = d.clips.find((x) => x.id === id);
+      if (!c) return;
+      c.pip = on;
+      if (box) { c.boxX = box.x; c.boxY = box.y; c.boxW = box.w; }
+    });
+  }
+  /* ------------------------------- music editing ------------------------------- */
+  /** Moves lyrics, titles and Shorts that start at or after t by dt seconds. */
+  private shiftAfter(d: Project, t: number, dt: number) {
+    const mv = (v: number | null | undefined) => (v != null && v >= t - 1e-6 ? Math.max(0, +(v + dt).toFixed(3)) : v);
+    for (const l of d.lyrics) {
+      if (l.start == null || l.start < t - 1e-6) continue;
+      l.start = mv(l.start)!; l.end = mv(l.end) ?? null;
+      if (l.words) l.words = l.words.map((w) => mv(w) ?? null);
+      if (l.segStarts) l.segStarts = l.segStarts.map((w) => mv(w) ?? null);
+    }
+    for (const x of d.titles) if (x.start >= t - 1e-6) { x.start = mv(x.start)!; x.end = mv(x.end)!; }
+    for (const x of d.shorts) if (x.start >= t - 1e-6) { x.start = mv(x.start)!; x.end = mv(x.end)!; }
+  }
+  /** Removes the picked part of an audio clip and closes the gap on its track. */
+  cutRange(copyOnly = false): boolean {
+    const r = this.range();
+    const c0 = r && this.clip(r.clipId);
+    if (!r || !c0) { this.notify('Drag across the waveform of a music clip to pick a part first.'); return false; }
+    const a = Math.max(c0.start, Math.min(r.a, r.b)), b = Math.min(c0.start + c0.length, Math.max(r.a, r.b));
+    if (b - a < 0.02) return false;
+    const sp = c0.speed || 1;
+    const piece: Clip = { ...structuredClone(c0), id: uid(), start: 0, length: b - a, transitionIn: null, transitionOut: null, fadeIn: 0.02, fadeOut: 0.02 };
+    if (c0.loop) piece.lead = (c0.lead + (a - c0.start) * sp) % c0.region; else { piece.inPoint = c0.inPoint + (a - c0.start) * sp; piece.region = (b - a) * sp; }
+    piece.volPts = c0.volPts?.filter((p) => p.t >= a - c0.start && p.t <= b - c0.start).map((p) => ({ t: p.t - (a - c0.start), v: p.v })) ?? null;
+    this.clipboard = { kind: 'audio', clip: piece, len: b - a };
+    if (copyOnly) { this.notify(`Copied ${(b - a).toFixed(2)} s of music`); return true; }
+    const len = b - a, moveAll = this.moveWithSong();
+    this.update((d) => {
+      const c = d.clips.find((x) => x.id === c0.id)!;
+      const pieces: Clip[] = [];
+      // left part
+      if (a - c.start > 0.02) {
+        const L: Clip = { ...structuredClone(c), id: c.id, length: a - c.start, transitionOut: null, fadeOut: 0.02 };
+        if (!L.loop) L.region = L.length * sp;
+        L.volPts = c.volPts?.filter((p) => p.t <= a - c.start) ?? null;
+        pieces.push(L);
+      }
+      // right part, moved left to close the gap
+      if (c.start + c.length - b > 0.02) {
+        const cut = b - c.start;
+        const R: Clip = { ...structuredClone(c), id: pieces.length ? uid() : c.id, start: a, length: c.start + c.length - b, transitionIn: null, fadeIn: 0.02 };
+        if (c.loop) R.lead = (c.lead + cut * sp) % c.region; else { R.inPoint = c.inPoint + cut * sp; R.region = R.length * sp; }
+        R.volPts = c.volPts?.filter((p) => p.t >= cut).map((p) => ({ t: p.t - cut, v: p.v })) ?? null;
+        pieces.push(R);
+      }
+      // later clips on the same track move left too
+      for (const o of d.clips) if (o.track === c.track && o.id !== c.id && o.start >= b - 1e-6) o.start = Math.max(0, o.start - len);
+      d.clips = d.clips.filter((x) => x.id !== c.id).concat(pieces);
+      if (moveAll) this.shiftAfter(d, b, -len);
+    });
+    this.range.set(null);
+    this.selection.set(null);
+    this.notify(`Cut ${len.toFixed(2)} s${moveAll ? '. Lyrics after it moved with the song.' : ''}`);
+    return true;
+  }
+  /** Inserts copied music at the playhead on the same track, pushing what follows to the right. */
+  pasteAudio(t: number): boolean {
+    const cb = this.clipboard;
+    if (!cb || cb.kind !== 'audio') return false;
+    const len = cb.len, moveAll = this.moveWithSong();
+    const piece: Clip = { ...structuredClone(cb.clip), id: uid() };
+    this.update((d) => {
+      const tr = piece.track;
+      // split a clip that is under the playhead
+      const under = d.clips.find((c) => c.track === tr && t > c.start + 0.02 && t < c.start + c.length - 0.02);
+      if (under) {
+        const cut = t - under.start, sp = under.speed || 1;
+        const R: Clip = { ...structuredClone(under), id: uid(), start: t, length: under.length - cut, transitionIn: null, fadeIn: 0.02 };
+        if (under.loop) R.lead = (under.lead + cut * sp) % under.region; else { R.inPoint = under.inPoint + cut * sp; R.region = R.length * sp; }
+        under.length = cut; under.fadeOut = 0.02; under.transitionOut = null; if (!under.loop) under.region = cut * sp;
+        d.clips.push(R);
+      }
+      for (const o of d.clips) if (o.track === tr && o.start >= t - 1e-6) o.start += len;
+      piece.start = t;
+      d.clips.push(piece);
+      if (moveAll) this.shiftAfter(d, t, len);
+    });
+    this.selection.set({ type: 'clip', id: piece.id });
+    this.notify(`Pasted ${len.toFixed(2)} s of music`);
+    return true;
+  }
+  addVolPt(id: string, t: number, v: number) {
+    this.update((d) => {
+      const c = d.clips.find((x) => x.id === id);
+      if (!c) return;
+      c.volPts = [...(c.volPts ?? []), { t: +Math.max(0, Math.min(c.length, t)).toFixed(3), v: +Math.max(0, Math.min(2, v)).toFixed(3) }].sort((a, b) => a.t - b.t);
+    });
+  }
+  moveVolPt(id: string, i: number, t: number, v: number) {
+    this.update((d) => {
+      const c = d.clips.find((x) => x.id === id);
+      if (!c?.volPts?.[i]) return;
+      c.volPts[i] = { t: +Math.max(0, Math.min(c.length, t)).toFixed(3), v: +Math.max(0, Math.min(2, v)).toFixed(3) };
+    }, 'vp' + id + i);
+  }
+  removeVolPt(id: string, i: number) {
+    this.update((d) => { const c = d.clips.find((x) => x.id === id); if (c?.volPts) c.volPts = c.volPts.filter((_, k) => k !== i); });
+  }
+  /** Sets the volume so the loudest moment of the clip reaches about -0.5 dB. */
+  normalize(id: string) {
+    const c = this.clip(id);
+    const p = c && this.peaks.get(c.mediaId);
+    if (!c || !p) { this.notify('The waveform is still loading. Try again in a moment.', 'error'); return; }
+    let mx = 0;
+    const a = Math.floor(c.inPoint * 100), b = Math.min(p.length, Math.ceil((c.inPoint + (c.loop ? c.region : c.length * (c.speed || 1))) * 100));
+    for (let i = a; i < b; i++) mx = Math.max(mx, p[i]);
+    const amp = (mx / 255) ** 2;
+    if (amp < 0.001) { this.notify('This clip is silent.', 'error'); return; }
+    const vol = Math.min(2, +(0.94 / amp).toFixed(2));
+    this.setClip(id, { volume: vol });
+    this.notify(`Volume set to ${Math.round(vol * 100)}% (loudest point just below full)`);
+  }
+
+  /* ------------------------------- multi-select, copy, paste ------------------------------- */
+  toggleMulti(type: 'clip' | 'title' | 'lyric', id: string) {
+    const m = this.multi(), s = this.selection();
+    if (s && s.id === id) { this.selection.set(m.length ? m[m.length - 1] : null); this.multi.set(m.slice(0, -1)); return; }
+    if (m.some((x) => x.id === id)) { this.multi.set(m.filter((x) => x.id !== id)); return; }
+    if (s && (s.type === 'clip' || s.type === 'title' || s.type === 'lyric')) this.multi.set([...m, s as { type: 'clip' | 'title' | 'lyric'; id: string }]);
+    this.selection.set({ type, id });
+  }
+  /** Everything picked: the main pick plus Ctrl+click picks. */
+  picked(): { type: string; id: string }[] {
+    const s = this.selection();
+    return [...this.multi(), ...(s ? [s] : [])];
+  }
+  isPicked(id: string): boolean { return this.selection()?.id === id || this.multi().some((x) => x.id === id); }
+  clearMulti() { this.multi.set([]); }
+  deletePicked() {
+    const ids = new Set(this.picked().map((x) => x.id));
+    if (!ids.size) return;
+    this.update((d) => {
+      d.clips = d.clips.filter((c) => !ids.has(c.id));
+      d.titles = d.titles.filter((t) => !ids.has(t.id));
+      d.lyrics = d.lyrics.filter((l) => !ids.has(l.id));
+      d.shorts = d.shorts.filter((x) => !ids.has(x.id));
+    });
+    this.selection.set(null); this.multi.set([]);
+  }
+  /** Moves every picked clip and title by dt seconds (used while dragging several). */
+  movePicked(dt: number, base: Map<string, number>) {
+    this.update((d) => {
+      for (const c of d.clips) if (base.has(c.id)) c.start = Math.max(0, base.get(c.id)! + dt);
+      for (const t of d.titles) if (base.has(t.id)) { const len = t.end - t.start; t.start = Math.max(0, base.get(t.id)! + dt); t.end = t.start + len; }
+    });
+  }
+  copyPicked(): boolean {
+    if (this.range()) return this.cutRange(true);
+    const ids = new Set(this.picked().map((x) => x.id));
+    const d = this.doc();
+    const clips = d.clips.filter((c) => ids.has(c.id)), titles = d.titles.filter((t) => ids.has(t.id)), lyrics = d.lyrics.filter((l) => ids.has(l.id) && l.start != null);
+    if (!clips.length && !titles.length && !lyrics.length) return false;
+    const t0 = Math.min(...clips.map((c) => c.start), ...titles.map((t) => t.start), ...lyrics.map((l) => l.start!));
+    this.clipboard = { kind: 'items', clips: structuredClone(clips), titles: structuredClone(titles), lyrics: structuredClone(lyrics), t0 };
+    this.notify(`Copied ${clips.length + titles.length + lyrics.length} item(s)`);
+    return true;
+  }
+  /** Pastes at the playhead, keeping the copied items' spacing. */
+  paste(t: number): boolean {
+    const cb = this.clipboard;
+    if (!cb) return false;
+    if (cb.kind === 'audio') return this.pasteAudio(t);
+    const dt = t - cb.t0;
+    const sh = (v: number | null | undefined) => (v == null ? null : +(v + dt).toFixed(3));
+    const nc = cb.clips.map((c) => ({ ...structuredClone(c), id: uid(), start: c.start + dt }));
+    const nt = cb.titles.map((x) => ({ ...structuredClone(x), id: uid(), start: x.start + dt, end: x.end + dt }));
+    const nl = cb.lyrics.map((l) => ({ ...structuredClone(l), id: uid(), start: sh(l.start), end: sh(l.end), words: l.words?.map(sh) ?? null, segStarts: l.segStarts?.map(sh) ?? null }));
+    this.update((d) => { d.clips.push(...nc); d.titles.push(...nt); d.lyrics.push(...nl); });
+    const all = [...nc.map((x) => ({ type: 'clip' as const, id: x.id })), ...nt.map((x) => ({ type: 'title' as const, id: x.id })), ...nl.map((x) => ({ type: 'lyric' as const, id: x.id }))];
+    this.selection.set(all.pop() ?? null); this.multi.set(all);
+    return true;
+  }
+
   /** Close gaps so clips on a track play back to back, keeping their order. */
   rippleTrack(trackId: string) {
     this.update((d) => {
@@ -386,10 +579,78 @@ export class Store {
   setTrack(id: string, patch: Partial<Track>) { this.update((d) => { const t = d.tracks.find((x) => x.id === id); if (t) Object.assign(t, patch); }); }
 
   /* ---------------------------------- lyrics ---------------------------------- */
-  setLyricsFromText(main: string[], sub: string[]) { this.update((d) => { d.lyrics = makeLyrics(main, sub); }); this.selection.set(null); }
-  setLyricsRaw(list: Lyric[]) { this.update((d) => { d.lyrics = list; }); this.selection.set(null); }
+  setLyricsFromText(main: string[], sub: string[]) {
+    const tr = this.curTrackId();
+    this.update((d) => { d.lyrics = makeLyrics(main, sub).map((l) => ({ ...l, track: tr })); });
+    this.selection.set(null);
+  }
+  setLyricsRaw(list: Lyric[]) {
+    const tr = this.curTrackId();
+    this.update((d) => { d.lyrics = list.map((l) => ({ ...l, track: l.track ?? tr })); });
+    this.selection.set(null);
+  }
+  curTrackId(): string { const d = this.doc(); return d.lyricTracks.some((t) => t.id === this.curTrack()) ? this.curTrack() : d.lyricTracks[0].id; }
+
+  /* ------------------------------- lyric tracks ------------------------------- */
+  addLyricTrack(): string {
+    const d0 = this.doc();
+    let n = d0.lyricTracks.length + 1, id = 'L' + n;
+    while (d0.lyricTracks.some((t) => t.id === id)) id = 'L' + ++n;
+    const base = trackOf(d0, this.curTrackId()).style;
+    // a new track starts lower on the screen so lines do not sit on top of each other
+    const ys = d0.lyricTracks.map((t) => t.style.y);
+    let y = Math.min(90, Math.max(...ys) + 14);
+    if (y > 88) y = Math.max(10, Math.min(...ys) - 14);
+    const t: LyricTrack = { id, name: 'Lyrics ' + n, style: { ...structuredClone(base), y } };
+    this.update((d) => { d.lyricTracks.push(t); });
+    this.curTrack.set(id);
+    return id;
+  }
+  removeLyricTrack(id: string) {
+    const d0 = this.doc();
+    if (d0.lyricTracks.length <= 1) { this.notify('A project needs at least one lyric track.', 'error'); return; }
+    const first = d0.lyricTracks.find((t) => t.id !== id)!.id;
+    this.update((d) => {
+      d.lyricTracks = d.lyricTracks.filter((t) => t.id !== id);
+      d.lyrics.forEach((l) => { if (l.track === id) l.track = first; });
+    });
+    this.curTrack.set(first);
+  }
+  renameLyricTrack(id: string, name: string) { this.update((d) => { const t = d.lyricTracks.find((x) => x.id === id); if (t) t.name = name.trim() || t.name; }); }
+  setTrackStyle(id: string, p: Partial<LyricStyle>) {
+    this.update((d) => { const t = d.lyricTracks.find((x) => x.id === id); if (t) Object.assign(t.style, p); }, 'trk' + id + Object.keys(p).join());
+  }
+  setLyricTrack(lyricId: string, trackId: string) { this.updateLyric(lyricId, { track: trackId }); }
+  /** Line 1 on track 1, line 2 on track 2 ... then back to track 1. */
+  spreadOverTracks() {
+    const n = this.doc().lyricTracks.length;
+    if (n < 2) { this.notify('Add a second lyric track first.', 'error'); return; }
+    this.update((d) => d.lyrics.forEach((l, i) => { l.track = d.lyricTracks[i % n].id; }));
+    this.notify(`Lines spread over ${n} tracks`);
+  }
+  /** Start time of a later line of a two-line row (null = with the row). */
+  setSegStart(id: string, seg: number, t: number | null) {
+    this.update((d) => {
+      const l = d.lyrics.find((x) => x.id === id);
+      if (!l) return;
+      const a = [...(l.segStarts ?? [])];
+      while (a.length <= seg) a.push(null);
+      a[seg] = t == null ? null : +t.toFixed(2);
+      l.segStarts = a;
+    }, 'seg' + id + seg);
+  }
+  setSegEnter(id: string, seg: number, enter: EnterAnim | '') {
+    this.update((d) => {
+      const l = d.lyrics.find((x) => x.id === id);
+      if (!l) return;
+      const a = [...(l.segEnters ?? [])];
+      while (a.length <= seg) a.push('');
+      a[seg] = enter;
+      l.segEnters = a;
+    });
+  }
   addLyric(text = '', at?: number) {
-    const l: Lyric = { id: uid(), text, sub: '', start: at ?? null, end: null, y: null, size: null, color: null, words: null };
+    const l: Lyric = { id: uid(), text, sub: '', start: at ?? null, end: null, y: null, size: null, color: null, words: null, track: this.curTrackId() };
     this.update((d) => { d.lyrics.push(l); });
     return l.id;
   }
@@ -406,6 +667,17 @@ export class Store {
   }
   /** Tap sync: give the next line without a start time the current time. */
   tapStart(t: number): string | null {
+    if (this.tapLine2()) {
+      // first time the next line of the two-line row that is on screen
+      const on = timed(this.doc().lyrics).filter((x) => x.start! <= t && t < this.lyricEnd(x)).pop();
+      if (on && on.text.includes('|')) {
+        const n = on.text.split('|').length;
+        for (let s = 1; s < n; s++) {
+          const v = on.segStarts?.[s];
+          if (v == null || v <= on.start!) { this.setSegStart(on.id, s, t); return on.id; }
+        }
+      }
+    }
     const l = this.doc().lyrics.find((x) => x.start == null);
     if (!l) return null;
     this.updateLyric(l.id, { start: +t.toFixed(2) });
@@ -460,7 +732,7 @@ export class Store {
     });
   }
   insertLyricAfter(id: string): string {
-    const l: Lyric = { id: uid(), text: '', sub: '', start: null, end: null, y: null, size: null, color: null, words: null };
+    const l: Lyric = { id: uid(), text: '', sub: '', start: null, end: null, y: null, size: null, color: null, words: null, track: this.doc().lyrics.find((x) => x.id === id)?.track ?? this.curTrackId() };
     this.update((d) => { const i = d.lyrics.findIndex((x) => x.id === id); d.lyrics.splice(i + 1, 0, l); });
     return l.id;
   }
@@ -469,6 +741,10 @@ export class Store {
   addTitle(kind: 'text' | 'sticker', text: string, at?: number): string {
     const s = at ?? this.time();
     const t: Title = { id: uid(), kind, text, start: +s.toFixed(2), end: +(s + 4).toFixed(2), style: defaultTitleStyle(kind) };
+    // a new text never lands on top of another one that is on screen at the same time
+    const busy = this.doc().titles.filter((x) => x.start < t.end && t.start < x.end).map((x) => x.style.y);
+    const spots = kind === 'sticker' ? [30, 50, 70, 20, 80] : [80, 20, 50, 65, 35, 90, 10];
+    t.style.y = spots.find((y) => busy.every((b) => Math.abs(b - y) > 9)) ?? t.style.y;
     this.update((d) => { d.titles.push(t); });
     this.selection.set({ type: 'title', id: t.id });
     this.showTitle.set(t.id);
@@ -476,6 +752,16 @@ export class Store {
   }
   updateTitle(id: string, patch: Partial<Title>, key = '') {
     this.update((d) => { const t = d.titles.find((x) => x.id === id); if (t) Object.assign(t, patch); }, key ? key + id : '');
+  }
+  setTitleSeg(id: string, seg: number, patch: Partial<{ delay: number; enter: EnterAnim | '' }>) {
+    this.update((d) => {
+      const t = d.titles.find((x) => x.id === id);
+      if (!t) return;
+      const a = [...(t.segs ?? [])];
+      while (a.length <= seg) a.push({ delay: 0, enter: '' });
+      a[seg] = { ...a[seg], ...patch };
+      t.segs = a;
+    }, 'tseg' + id + seg + Object.keys(patch).join());
   }
   setTitleStyle(id: string, patch: Partial<Title['style']>) {
     this.update((d) => { const t = d.titles.find((x) => x.id === id); if (t) Object.assign(t.style, patch); }, 'tst' + id + Object.keys(patch).join());
@@ -494,9 +780,10 @@ export class Store {
       if (l.start != null) l.start = Math.max(0, +(l.start + dt).toFixed(2));
       if (l.end != null) l.end = Math.max(0, +(l.end + dt).toFixed(2));
       if (l.words) l.words = l.words.map((w) => (w == null ? null : Math.max(0, +(w + dt).toFixed(2))));
+      if (l.segStarts) l.segStarts = l.segStarts.map((w) => (w == null ? null : Math.max(0, +(w + dt).toFixed(2))));
     }));
   }
-  clearLyricTimes() { this.update((d) => d.lyrics.forEach((l) => { l.start = null; l.end = null; l.words = null; })); }
+  clearLyricTimes() { this.update((d) => d.lyrics.forEach((l) => { l.start = null; l.end = null; l.words = null; l.segStarts = null; })); }
   /** Optional helper: spread untimed lines evenly between two timed ones. */
   spreadEvenly() {
     const ls = this.doc().lyrics;
@@ -552,8 +839,9 @@ export class Store {
   }
   async load(json: string, path: string) {
     const raw = JSON.parse(json);
-    const d: Project = migrateProject({ ...newProject(), ...raw });
-    d.cards = { ...newProject().cards, ...raw.cards };
+    const d: Project = migrateProject({ ...newProject(), ...raw, cards: { ...newProject().cards, ...raw.cards } });
+    const t0 = d.lyricTracks[0].id;
+    d.lyrics.forEach((l) => { if (!l.track || !d.lyricTracks.some((t) => t.id === l.track)) l.track = t0; });
     const dir = path ? dirname(path) : '';
     const exists = await Api.filesExist(d.media.map((m) => m.path));
     const alt = d.media.map((m) => (dir && m.relPath ? resolve(dir, m.relPath) : ''));
@@ -563,7 +851,7 @@ export class Store {
       if (alt[i] && altOk[i]) { m.path = alt[i]; return; }
       m.missing = true;
     });
-    this.doc.set(d); this.path.set(path); this.dirty.set(false); this.selection.set(null);
+    this.doc.set(d); this.path.set(path); this.dirty.set(false); this.selection.set(null); this.multi.set([]); this.range.set(null); this.curTrack.set(d.lyricTracks[0].id);
     this.past = []; this.future = []; this.canUndo.set(false); this.canRedo.set(false);
     this.time.set(0); this.activeShort.set(null); this.peaks.clear(); this.peaksVersion.update((v) => v + 1);
     for (const m of d.media) if (!m.missing) { this.loadThumb(m); this.ensurePeaks(m); }

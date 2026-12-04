@@ -61,6 +61,18 @@ pub struct RClip {
     pub pan_x: f64,  // 0..1
     pub pan_y: f64,  // 0..1
     pub darkness: f64, // 0..0.85
+    pub pip: bool,     // picture-in-picture: the whole picture in a box
+    pub box_x: f64,    // box centre, 0..1 of the frame
+    pub box_y: f64,
+    pub box_w: f64,    // box width, part of the frame width
+    pub vol_pts: Vec<VolPt>, // volume points, seconds from the clip start
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct VolPt {
+    pub t: f64,
+    pub v: f64,
 }
 impl Default for RClip {
     fn default() -> Self {
@@ -69,6 +81,7 @@ impl Default for RClip {
             looped: false, has_audio: false, audio_on: false, volume: 1.0, fade_in: 0.0, fade_out: 0.0,
             transition_in: None, transition_out: None, effect: REffect::default(), fit: "cover".into(),
             speed: 1.0, zoom: 1.0, pan_x: 0.5, pan_y: 0.5, darkness: 0.0,
+            pip: false, box_x: 0.5, box_y: 0.5, box_w: 0.4, vol_pts: vec![],
         }
     }
 }
@@ -159,6 +172,13 @@ pub fn clip_to_range(c: &RClip, rs: f64, re: f64) -> Option<RClip> {
     } else {
         o.in_point = c.in_point + src_cut;
     }
+    if !o.vol_pts.is_empty() && cut_head > 1e-6 {
+        // keep the volume at the cut, then shift the points to the new start
+        let v0 = envelope_at(&c.vol_pts, cut_head);
+        let mut pts: Vec<VolPt> = c.vol_pts.iter().filter(|p| p.t > cut_head).map(|p| VolPt { t: p.t - cut_head, v: p.v }).collect();
+        pts.insert(0, VolPt { t: 0.0, v: v0 });
+        o.vol_pts = pts;
+    }
     if cut_head > 1e-6 {
         o.transition_in = None;
         o.fade_in = 0.0;
@@ -197,6 +217,35 @@ fn norm_chain(w: u32, h: u32, fps: u32, c: &RClip, tag: &str) -> String {
             px = n(px), py = n(py)
         ),
     }
+}
+
+/// Volume multiplier at `t` seconds from the clip start (straight lines between points).
+pub fn envelope_at(pts: &[VolPt], t: f64) -> f64 {
+    if pts.is_empty() { return 1.0; }
+    let mut p = pts.to_vec();
+    p.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+    if t <= p[0].t { return p[0].v; }
+    for i in 1..p.len() {
+        if t <= p[i].t {
+            let (a, b) = (&p[i - 1], &p[i]);
+            return a.v + (b.v - a.v) * (t - a.t) / (b.t - a.t).max(1e-6);
+        }
+    }
+    p[p.len() - 1].v
+}
+
+/// FFmpeg expression in `t` for the same straight lines.
+fn envelope_expr(pts: &[VolPt]) -> String {
+    let mut p = pts.to_vec();
+    p.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+    let v = |x: f64| n(x.clamp(0.0, 4.0));
+    let mut e = v(p[p.len() - 1].v);
+    for i in (1..p.len()).rev() {
+        let (a, b) = (&p[i - 1], &p[i]);
+        let d = (b.t - a.t).max(1e-6);
+        e = format!("if(lt(t,{}),{}+({}-{})*(t-{})/{},{})", n(b.t), v(a.v), v(b.v), v(a.v), n(a.t), n(d), e);
+    }
+    format!("if(lt(t,{}),{},{})", n(p[0].t), v(p[0].v), e)
 }
 
 /// atempo only accepts 0.5..2 in older FFmpeg builds, so larger changes are chained.
@@ -309,7 +358,12 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
 
     for (k, (ci, c)) in vids.iter().enumerate() {
         let ext = ext_of(c);
-        let norm = norm_chain(w, h, fps, c, &format!("n{k}"));
+        let norm = if c.pip {
+            let bw = (((w as f64) * c.box_w.clamp(0.05, 1.5)) / 2.0).round().max(4.0) as u32 * 2;
+            format!("fps={fps},scale={bw}:-2,setsar=1")
+        } else {
+            norm_chain(w, h, fps, c, &format!("n{k}"))
+        };
         let sp = speed_of(c);
         let tempo = if (sp - 1.0).abs() > 1e-4 { format!(",setpts=(PTS-STARTPTS)/{}", n(sp)) } else { String::new() };
         let mut chain;
@@ -384,6 +438,12 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         chain += &format!(",setpts=PTS-STARTPTS+{}/TB[v{k}]", n(c.start));
         g.push(chain);
         let next = format!("b{k}");
+        if c.pip {
+            // the box is centred on (box_x, box_y)
+            let cx = format!("{}-overlay_w/2", n(w as f64 * c.box_x));
+            let cy = format!("{}-overlay_h/2", n(h as f64 * c.box_y));
+            xy = (if xy.0 == "0" { cx } else { format!("{cx}+{}", xy.0) }, if xy.1 == "0" { cy } else { format!("{cy}+{}", xy.1) });
+        }
         g.push(format!(
             "[{cur}][v{k}]overlay=x='{}':y='{}':enable='between(t,{},{})':eof_action=pass[{next}]",
             xy.0, xy.1, n(c.start), n(c.start + c.length + ext)
@@ -466,6 +526,9 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                 chain += &format!(",atrim=start={}:duration={},asetpts=PTS-STARTPTS", n(st), n(total));
             }
             chain += &atempo_chain(sp);
+            if !c.vol_pts.is_empty() {
+                chain += &format!(",volume='{}':eval=frame", envelope_expr(&c.vol_pts));
+            }
             if (c.volume - 1.0).abs() > 1e-3 {
                 chain += &format!(",volume={}", n(c.volume.clamp(0.0, 4.0)));
             }
@@ -759,6 +822,26 @@ mod tests {
     }
 
     #[test]
+    fn pip_box_and_volume_points_are_planned() {
+        let mut a = clip("video", "a.mp4", 1, 2.0, 4.0);
+        a.pip = true; a.box_x = 0.75; a.box_y = 0.25; a.box_w = 0.3;
+        let mut s = clip("audio", "s.mp3", 0, 0.0, 10.0);
+        s.audio_on = true; s.has_audio = true;
+        s.vol_pts = vec![VolPt { t: 2.0, v: 1.0 }, VolPt { t: 4.0, v: 0.2 }];
+        let req = RenderRequest { width: 1280, height: 720, end: 10.0, output: "o.mp4".into(), clips: vec![a, s], ..Default::default() };
+        let p = build_plan(&req).unwrap();
+        assert!(p.graph.contains("scale=384:-2"), "{}", p.graph);
+        assert!(p.graph.contains("overlay=x='960-overlay_w/2':y='180-overlay_h/2'"), "{}", p.graph);
+        assert!(p.graph.contains("volume='if(lt(t,2),1,if(lt(t,4),1+(0.2-1)*(t-2)/2,0.2))':eval=frame"), "{}", p.graph);
+        assert!((envelope_at(&[VolPt { t: 2.0, v: 1.0 }, VolPt { t: 4.0, v: 0.2 }], 3.0) - 0.6).abs() < 1e-9);
+        // a range cut keeps the level at the cut
+        let mut c = clip("audio", "s.mp3", 0, 0.0, 10.0);
+        c.vol_pts = vec![VolPt { t: 2.0, v: 1.0 }, VolPt { t: 4.0, v: 0.2 }];
+        let cut = clip_to_range(&c, 3.0, 10.0).unwrap();
+        assert!((cut.vol_pts[0].v - 0.6).abs() < 1e-9 && (cut.vol_pts[1].t - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn real_render_speed_blur_and_text_frames() {
         if ffmpeg::version().is_none() { return; }
         let d = std::env::temp_dir().join(format!("vedit-test-2-{}", std::process::id()));
@@ -777,8 +860,12 @@ mod tests {
         b.speed = 0.5; b.region = 1.5; b.has_audio = true; b.audio_on = true; b.fit = "contain".into(); b.zoom = 1.5; b.pan_y = 0.0;
         b.transition_in = Some(RTransition { kind: "flash".into(), duration: 0.5 });
         b.effect.hue = 90.0;
+        b.vol_pts = vec![VolPt { t: 0.0, v: 1.0 }, VolPt { t: 2.0, v: 0.3 }];
+        let mut pipc = clip("video", &p("v.mp4"), 1, 1.0, 3.0);
+        pipc.pip = true; pipc.box_x = 0.8; pipc.box_y = 0.3; pipc.box_w = 0.3; pipc.region = 3.0;
+        pipc.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.5 });
         let o = ROverlay { path: p("t.ffconcat"), start: 1.0, end: 3.0, x: 0.0, y: 300.0, concat: true, ..Default::default() };
-        let req = RenderRequest { id: "s1".into(), output: p("out.mp4"), width: 640, height: 360, fps: 25, end: 6.0, clips: vec![a, b], overlays: vec![o], ..Default::default() };
+        let req = RenderRequest { id: "s1".into(), output: p("out.mp4"), width: 640, height: 360, fps: 25, end: 6.0, clips: vec![a, b, pipc], overlays: vec![o], ..Default::default() };
         run(&req, &d).unwrap_or_else(|e| panic!("{e}"));
         let j = probe_json(&p("out.mp4"));
         let dur: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();

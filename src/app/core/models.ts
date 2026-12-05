@@ -90,7 +90,7 @@ export interface Lyric {
 }
 
 /** A lyric track: its own position, look and animation; lines on different tracks can show together. */
-export interface LyricTrack { id: string; name: string; style: LyricStyle }
+export interface LyricTrack extends Movable { id: string; name: string; style: LyricStyle }
 
 export type EnterAnim =
   | 'none' | 'fade' | 'up' | 'down' | 'left' | 'right' | 'zin' | 'zout' | 'blur' | 'bounce' | 'word' | 'wordup' | 'karaoke';
@@ -119,6 +119,8 @@ export interface LyricStyle {
   shadowColor: string;
   hiColor: string; // sung word colour (karaoke)
   glow: number; // 0..100 glow of sung words
+  sx?: number; // width, % (100 = normal): stretch the text wider or narrower
+  sy?: number; // height, %: taller or flatter
   smooth?: boolean; // karaoke: the sung colour sweeps across each word (instead of the whole word at once)
   x: number; // % of width, centre of the text
   box: string | null; // background box colour behind the text (titles)

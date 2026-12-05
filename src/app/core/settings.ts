@@ -74,6 +74,8 @@ export class Settings {
   readonly theme = signal<ThemeId>('karaoke');
   readonly large = signal(false);
   readonly hoverHelp = signal(true);
+  /** new pictures fill the gap to the next clip (or to the end of the song) */
+  readonly autoFill = signal(false);
   readonly keys = signal<Record<string, string>>({});
 
   constructor() {
@@ -82,12 +84,13 @@ export class Settings {
       if (THEMES.some((t) => t.id === s.theme)) this.theme.set(s.theme);
       this.large.set(!!s.large);
       this.hoverHelp.set(s.hoverHelp !== false);
+      this.autoFill.set(!!s.autoFill);
       if (s.keys && typeof s.keys === 'object') this.keys.set(s.keys);
     } catch { /* first run */ }
     this.apply();
   }
   private save() {
-    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), keys: this.keys() }));
+    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), autoFill: this.autoFill(), keys: this.keys() }));
     this.apply();
   }
   apply() {
@@ -98,6 +101,7 @@ export class Settings {
   setTheme(t: ThemeId) { this.theme.set(t); this.save(); }
   setLarge(v: boolean) { this.large.set(v); this.save(); }
   setHoverHelp(v: boolean) { this.hoverHelp.set(v); this.save(); }
+  setAutoFill(v: boolean) { this.autoFill.set(v); this.save(); }
 
   keyOf(id: string): string { return this.keys()[id] ?? SHORTCUTS.find((s) => s.id === id)?.keys ?? ''; }
   /** The action bound to a key press, or ''. */

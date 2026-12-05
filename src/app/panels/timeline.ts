@@ -1,4 +1,4 @@
-import { Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, HostListener, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine } from '../core/engine';
 import { Clip, Lyric, Short, Title } from '../core/models';
@@ -106,7 +106,8 @@ type Drag =
             <button class="ib s" (click)="store.rippleTrack(t.id)" title="Close gaps on this track" [attr.aria-label]="'Close gaps on ' + t.name"><ve-icon name="gap" [size]="13" /></button>
             <button class="ib s" (click)="store.removeTrack(t.id)" title="Remove empty track" [attr.aria-label]="'Remove ' + t.name"><ve-icon name="close" [size]="13" /></button>
           </div>
-          <div class="lane" (dragover)="$event.preventDefault()" (drop)="drop($event, t.id)" (pointerdown)="laneDown($event)">
+          <div class="lane" [attr.data-track]="t.id" [class.dropok]="dropTrack() === t.id" (dragover)="$event.preventDefault()" (drop)="drop($event, t.id)" (pointerdown)="laneDown($event)">
+            @if (dropTrack() === t.id && dropAt() !== null) { <i class="dropmark" [style.left.px]="dropAt()! * pps()"></i> }
             @for (c of clipsOf(t.id); track c.id) {
               <div class="clip" [class.sel]="isSel('clip', c.id)" [class.audio]="t.kind==='audio'"
                    [style.left.px]="c.start*pps()" [style.width.px]="c.length*pps()"
@@ -190,6 +191,8 @@ type Drag =
     .clip .lbl{position:absolute;left:6px;top:3px;right:6px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 3px #000;pointer-events:none}
     .clip .wv{position:absolute;left:0;bottom:2px;width:100%;height:26px;pointer-events:none}
     .clip .miss{color:#fbbf24}
+    .lane.dropok{background:color-mix(in srgb, var(--ac) 14%, transparent);outline:1px dashed var(--ac);outline-offset:-1px}
+    .dropmark{position:absolute;top:0;bottom:0;width:2px;background:var(--ac);z-index:6}
     .join{position:absolute;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;padding:0;border-radius:50%;display:grid;place-items:center;z-index:4;
       background:var(--bg1);border:1px solid var(--line2);color:var(--ink2);opacity:.85;box-shadow:0 1px 4px rgba(0,0,0,.5)}
     .join:hover,.join.open{opacity:1;background:var(--ac);color:var(--on-ac);border-color:var(--ac)}
@@ -551,6 +554,36 @@ export class Timeline {
         this.store.updateShort(d.id, { start: +s.toFixed(2), end: +(s + len).toFixed(2) });
       } else if (d.mode === 'l') this.store.updateShort(d.id, { start: +Math.max(0, Math.min(this.snap(d.start0 + dt, pts), d.end0 - 0.5)).toFixed(2) });
       else this.store.updateShort(d.id, { end: +Math.max(d.start0 + 0.5, this.snap(d.end0 + dt, pts)).toFixed(2) });
+    }
+  }
+
+  /* --------------------------- drag from the library (pointer events) --------------------------- */
+  readonly dropTrack = signal<string | null>(null);
+  readonly dropAt = signal<number | null>(null);
+  private laneUnder(x: number, y: number): string | null {
+    const el = document.elementFromPoint(x, y)?.closest('[data-track]') as HTMLElement | null;
+    return el?.dataset['track'] ?? null;
+  }
+  private dragFx = effect(() => {
+    const d = this.store.mediaDrag();
+    if (!d) { untracked(() => { this.dropTrack.set(null); this.dropAt.set(null); }); return; }
+    const tr = this.laneUnder(d.x, d.y);
+    const t = untracked(() => this.store.track(tr ?? ''));
+    const fits = !!t && (t.kind === 'audio') === (d.kind === 'audio');
+    untracked(() => {
+      this.dropTrack.set(fits ? tr : null);
+      this.dropAt.set(fits ? this.snap(this.timeAt(d.x), this.snapPoints()) : null);
+    });
+  });
+  @HostListener('document:pointerup', ['$event'])
+  mediaDrop(e: PointerEvent) {
+    const d = this.store.mediaDrag();
+    if (!d) return;
+    const tr = this.dropTrack(), at = this.dropAt();
+    if (tr && at !== null) {
+      this.store.addToTimeline(d.id, { track: tr, start: Math.max(0, at) });
+    } else if (this.laneUnder(e.clientX, e.clientY)) {
+      this.store.notify(d.kind === 'audio' ? 'Music goes on an audio track.' : 'Pictures and videos go on a video track.');
     }
   }
 

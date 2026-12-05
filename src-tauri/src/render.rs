@@ -811,6 +811,12 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
     g.push(format!("color=c=black:s={w}x{h}:r={fps}:d={},format=yuv420p[base]", n(dur)));
     let mut cur = "base".to_string();
     let mut overlay_inputs: Vec<(usize, &ROverlay)> = vec![];
+    // Pieces of the picture are placed on whole frames: [start, end) on the frame grid, so pieces that
+    // meet share no frame and leave none empty (a frame left to no piece showed black: "blink").
+    let fpsf = fps as f64;
+    let gs = |t: f64| (t * fpsf).round() / fpsf;
+    let win = |a: f64, b: f64| format!("between(t,{},{})", n(gs(a) - 0.5 / fpsf), n(gs(b) - 0.5 / fpsf));
+    let hold = format!(",tpad=stop_mode=clone:stop_duration={}", n(2.0 / fpsf));
 
     for k in 0..nv {
         let (ci, c) = vids[k];
@@ -897,7 +903,7 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         if !paired {
             let (fx, xy0) = edge_fx(tin, tout, c.length, c.start, w, h, moving || c.alpha);
             chain += &fx;
-            chain += &format!(",setpts=PTS-STARTPTS+{}/TB[v{k}]", n(c.start));
+            chain += &format!("{hold},setpts=PTS-STARTPTS+{}/TB[v{k}]", n(gs(c.start)));
             g.push(chain);
             let mut xy = place(c, xy0, w, h);
             if moving && c.pip {
@@ -907,7 +913,7 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                 xy = (format!("{}+{mx}*{w}", xy.0), format!("{}+{my}*{h}", xy.1));
             }
             let next = format!("b{k}");
-            g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='between(t,{},{})':eof_action=pass[{next}]", xy.0, xy.1, n(c.start), n(c.start + c.length)));
+            g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='{}':eof_action=pass[{next}]", xy.0, xy.1, win(c.start, c.start + c.length)));
             cur = next;
             continue;
         }
@@ -938,16 +944,16 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                 None
             };
             g.extend(mix_chain(&kind, hd, &format!("tl{j}"), &format!("hd{k}"), &format!("mx{k}"), w, h, fps, fidx));
-            g.push(format!("[mx{k}]setpts=PTS-STARTPTS+{}/TB[mv{k}]", n(c.start)));
+            g.push(format!("[mx{k}]setpts=PTS-STARTPTS{hold},setpts=PTS-STARTPTS+{}/TB[mv{k}]", n(gs(c.start))));
             let next = format!("m{k}");
-            g.push(format!("[{cur}][mv{k}]overlay=enable='between(t,{},{})':eof_action=pass[{next}]", n(c.start), n(c.start + hd)));
+            g.push(format!("[{cur}][mv{k}]overlay=enable='{}':eof_action=pass[{next}]", win(c.start, c.start + hd)));
             cur = next;
         }
         if has_body {
             let (fx, xy0) = edge_fx(tin, tout, body_len, c.start + hd, w, h, false);
-            g.push(format!("[y{k}]trim=start={}:duration={},setpts=PTS-STARTPTS{fx},setpts=PTS-STARTPTS+{}/TB[v{k}]", n(hd), n(body_len), n(c.start + hd)));
+            g.push(format!("[y{k}]trim=start={}:duration={},setpts=PTS-STARTPTS{fx}{hold},setpts=PTS-STARTPTS+{}/TB[v{k}]", n(hd), n(body_len), n(gs(c.start + hd))));
             let next = format!("b{k}");
-            g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='between(t,{},{})':eof_action=pass[{next}]", xy0.0, xy0.1, n(c.start + hd), n(c.start + c.length)));
+            g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='{}':eof_action=pass[{next}]", xy0.0, xy0.1, win(c.start + hd, c.start + c.length)));
             cur = next;
         }
     }
@@ -1232,7 +1238,7 @@ mod tests {
         assert!(!p.graph.contains("stop_duration=1.5"));
         assert!(p.graph.contains("[t0]trim=start=25:duration=1.5"));
         assert!(p.graph.contains("[tl0][hd1]xfade=transition=fade:duration=1.5:offset=0"));
-        assert!(p.graph.contains("enable='between(t,25,26.5)'"));
+        assert!(p.graph.contains("enable='between(t,24.983,26.483)'"), "{}", p.graph);
     }
 
     #[test]
@@ -1327,6 +1333,39 @@ mod tests {
                 visualizer: Some(RVis { style: style.into(), ..Default::default() }), ..Default::default()
             };
             run(&req, &d).unwrap_or_else(|e| panic!("{style}: {e}"));
+        }
+    }
+
+    #[test]
+    fn no_black_frame_where_pieces_meet() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-blink-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "testsrc=size=160x90:rate=30:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("a.mp4")]);
+        ff(&["-f", "lavfi", "-i", "smptebars=size=160x90:rate=30:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("b.mp4")]);
+        // joins between frames (2.95, 4.983, 6.517 at 30 fps), with and without transitions
+        let starts = [0.0, 2.95, 4.983, 6.517, 8.25];
+        let kinds = [None, Some("cross"), None, Some("whip-left")];
+        let mut clips = vec![];
+        for i in 0..4 {
+            let mut c = clip("video", &p(if i % 2 == 0 { "a.mp4" } else { "b.mp4" }), 0, starts[i], starts[i + 1] - starts[i]);
+            c.src_dur = 6.0;
+            c.transition_in = kinds[i].map(|k| RTransition { kind: k.into(), duration: 0.8, frames: String::new() });
+            clips.push(c);
+        }
+        let req = RenderRequest { id: "bl".into(), output: p("o.mp4"), width: 160, height: 90, fps: 30, end: 8.25, clips, ..Default::default() };
+        run(&req, &d).unwrap_or_else(|e| panic!("{e}"));
+        let o = std::process::Command::new(ffmpeg::ffmpeg())
+            .args(["-v", "error", "-i", &p("o.mp4"), "-vf", "scale=8:4", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .unwrap();
+        let frames: Vec<f64> = o.stdout.chunks(32).map(|f| f.iter().map(|&v| v as f64).sum::<f64>() / 32.0).collect();
+        assert!(frames.len() > 240, "frames {}", frames.len());
+        for (i, y) in frames.iter().enumerate().take(frames.len() - 1) {
+            assert!(*y > 45.0, "frame {i} ({:.2} s) is black: {y}", i as f64 / 30.0);
         }
     }
 

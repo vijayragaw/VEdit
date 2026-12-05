@@ -8,7 +8,8 @@ const clock = (t: number) => `${Math.floor(t / 60).toString().padStart(2, '0')}:
 
 type Drag =
   | { mode: 'move'; px0: number; py0: number; x0: number; y0: number; pan?: { x0: number; y0: number; id: string } }
-  | { mode: 'size'; cx: number; cy: number; d0: number; size0: number };
+  | { mode: 'size'; cx: number; cy: number; d0: number; size0: number }
+  | { mode: 'stretch'; axis: 'x' | 'y'; cx: number; cy: number; d0: number; size0: number };
 
 /** The player: shows the frame, lets you pick anything on it, drag it to move and pull a corner to resize. */
 @Component({
@@ -41,6 +42,12 @@ type Drag =
       <div class="sel" [style.left.px]="b.x" [style.top.px]="b.y" [style.width.px]="b.w" [style.height.px]="b.h">
         @for (c of corners; track c) {
           <i class="hd" [class]="'hd ' + c" (pointerdown)="sizeDown($event)" title="Drag to resize"></i>
+        }
+        @if (stretchable()) {
+          <i class="hs ml" (pointerdown)="stretchDown($event, 'x')" title="Drag to make the text wider or narrower"></i>
+          <i class="hs mr" (pointerdown)="stretchDown($event, 'x')" title="Drag to make the text wider or narrower"></i>
+          <i class="hs mt" (pointerdown)="stretchDown($event, 'y')" title="Drag to make the text taller or flatter"></i>
+          <i class="hs mb" (pointerdown)="stretchDown($event, 'y')" title="Drag to make the text taller or flatter"></i>
         }
         <span class="lbl">{{ label() }}</span>
       </div>
@@ -76,6 +83,9 @@ type Drag =
     .hd{position:absolute;width:12px;height:12px;background:#fff;border:2px solid var(--ac);border-radius:3px;pointer-events:auto;touch-action:none}
     .hd.tl{left:-7px;top:-7px;cursor:nwse-resize}.hd.tr{right:-7px;top:-7px;cursor:nesw-resize}
     .hd.bl{left:-7px;bottom:-7px;cursor:nesw-resize}.hd.br{right:-7px;bottom:-7px;cursor:nwse-resize}
+    .hs{position:absolute;width:10px;height:10px;border-radius:3px;background:#fff;border:2px solid var(--ac);pointer-events:auto}
+    .hs.ml{left:-6px;top:calc(50% - 5px);cursor:ew-resize}.hs.mr{right:-6px;top:calc(50% - 5px);cursor:ew-resize}
+    .hs.mt{top:-6px;left:calc(50% - 5px);cursor:ns-resize}.hs.mb{bottom:-6px;left:calc(50% - 5px);cursor:ns-resize}
     .lbl{position:absolute;left:-1px;top:-22px;font-size:10px;background:var(--ac);color:var(--on-ac,#04282b);padding:1px 6px;border-radius:4px 4px 0 0;white-space:nowrap;font-weight:600}
     .tp{display:flex;align-items:center;gap:6px;padding:6px 12px 2px;background:var(--bg1);border-top:1px solid var(--line)}
     .ib{display:inline-grid;place-items:center;width:30px;height:28px;padding:0;background:transparent;border-color:transparent;color:var(--ink2)}
@@ -107,6 +117,18 @@ export class Preview implements AfterViewInit {
   stage = viewChild.required<ElementRef<HTMLDivElement>>('stage');
   vol = signal(100);
   drag = signal<Drag | null>(null);
+  /** text can be stretched wider / taller with the side handles */
+  stretchable = computed(() => { this.store.doc(); this.store.selection(); return this.tf.get()?.sx != null; });
+  stretchDown(e: PointerEvent, axis: 'x' | 'y') {
+    e.stopPropagation(); e.preventDefault();
+    const h = this.selHit(), pl = this.tf.get();
+    if (!h || !pl) return;
+    const cx = h.x + h.w / 2, cy = h.y + h.h / 2, p = this.pos(e);
+    this.cv().nativeElement.setPointerCapture(e.pointerId);
+    this.store.beginGesture();
+    const d0 = Math.max(4, Math.abs(axis === 'x' ? p.x - cx : p.y - cy));
+    this.drag.set({ mode: 'stretch', axis, cx, cy, d0, size0: axis === 'x' ? pl.sx ?? 100 : pl.sy ?? 100 });
+  }
   hover = signal(false);
   /** Bumped after every draw so the selection box follows animations and edits. */
   private tick = signal(0);
@@ -235,6 +257,11 @@ export class Preview implements AfterViewInit {
     if (d.mode === 'size') {
       const k = Math.hypot(p.x - d.cx, p.y - d.cy) / d.d0;
       this.tf.set({ size: d.size0 * k });
+      return;
+    }
+    if (d.mode === 'stretch') {
+      const k = Math.abs(d.axis === 'x' ? p.x - d.cx : p.y - d.cy) / d.d0;
+      this.tf.set(d.axis === 'x' ? { sx: d.size0 * k } : { sy: d.size0 * k });
       return;
     }
     if (d.pan) {

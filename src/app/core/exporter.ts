@@ -121,7 +121,8 @@ export class Exporter {
       }
     }
     for (const ly of timed(d.lyrics).filter((l) => l.text.trim())) {
-      items.push({ ly, st: trackOf(d, ly).style, a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly' });
+      const tk = trackOf(d, ly);
+      items.push({ ly, st: tk.style, a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly', mv: tk });
     }
     for (const ti of d.titles.filter((x) => x.text.trim())) items.push({ ly: titleAsLyric(ti), st: ti.style, a: ti.start, b: ti.end, tag: 'ti', mv: ti });
     const shown = items.filter((it) => it.b > o.start && it.a < o.end);

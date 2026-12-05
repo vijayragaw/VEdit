@@ -33,6 +33,7 @@ import { Icon } from '../ui/icons';
           </div>
           <div class="sec">Help</div>
           <label class="inl"><input type="checkbox" [checked]="s.hoverHelp()" (change)="s.setHoverHelp($any($event.target).checked)" /> Show an explanation when the mouse rests on a button or setting</label>
+          <label class="inl"><input type="checkbox" [checked]="s.autoFill()" (change)="s.setAutoFill($any($event.target).checked)" /> New pictures fill the gap to the next clip, or to the end of the song</label>
         } @else {
           <p class="mute small" style="margin-top:0">Click a shortcut, then press the new key. <b>Esc</b> cancels.</p>
           @for (g of groups; track g) {

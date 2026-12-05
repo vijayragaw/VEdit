@@ -7,7 +7,7 @@ import { Store } from './store';
 import { Engine } from './engine';
 import { LyricStyle, defaultCardStyles, defaultLyricStyle, defaultTitleStyle, trackOf } from './models';
 
-export interface Place { x: number; y: number; size: number }
+export interface Place { x: number; y: number; size: number; sx?: number; sy?: number }
 
 @Injectable({ providedIn: 'root' })
 export class Transform {
@@ -28,9 +28,9 @@ export class Transform {
     const s = this.store.selection(), d = this.store.doc();
     if (!s) return null;
     switch (s.type) {
-      case 'title': { const t = d.titles.find((x) => x.id === s.id); return t ? { x: t.style.x, y: t.style.y, size: t.style.size } : null; }
-      case 'lyric': { const l = d.lyrics.find((x) => x.id === s.id); if (!l) return null; const st = trackOf(d, l).style; return { x: st.x, y: st.y, size: st.size }; }
-      case 'card': { const c = this.cardStyle(s.id); return c ? { x: c.st.x, y: c.st.y, size: c.st.size } : null; }
+      case 'title': { const t = d.titles.find((x) => x.id === s.id); return t ? { x: t.style.x, y: t.style.y, size: t.style.size, sx: t.style.sx ?? 100, sy: t.style.sy ?? 100 } : null; }
+      case 'lyric': { const l = d.lyrics.find((x) => x.id === s.id); if (!l) return null; const st = trackOf(d, l).style; return { x: st.x, y: st.y, size: st.size, sx: st.sx ?? 100, sy: st.sy ?? 100 }; }
+      case 'card': { const c = this.cardStyle(s.id); return c ? { x: c.st.x, y: c.st.y, size: c.st.size, sx: c.st.sx ?? 100, sy: c.st.sy ?? 100 } : null; }
       case 'brand': {
         const b = this.store.branding();
         if (b.x != null && b.y != null) return { x: b.x, y: b.y, size: b.size };
@@ -52,6 +52,8 @@ export class Transform {
       if (q.x != null) o.x = cl(q.x, 2, 98);
       if (q.y != null) o.y = cl(q.y, 2, 98);
       if (q.size != null) o.size = cl(q.size, 20, 600);
+      if (q.sx != null) o.sx = cl(q.sx, 20, 400);
+      if (q.sy != null) o.sy = cl(q.sy, 20, 400);
       return o;
     };
     switch (s.type) {
@@ -88,9 +90,9 @@ export class Transform {
     const s = this.store.selection();
     if (!s) return;
     switch (s.type) {
-      case 'title': { const t = this.store.selectedTitle(); if (t) { const def = defaultTitleStyle(t.kind); this.store.setTitleStyle(s.id, { x: 50, y: def.y, size: def.size }); } break; }
-      case 'lyric': { const def = defaultLyricStyle(); this.set({ x: 50, y: def.y, size: def.size }); break; }
-      case 'card': { const c = this.cardStyle(s.id); if (c) { const def = defaultCardStyles()[c.which]; this.set({ x: def.x, y: def.y, size: def.size }); } break; }
+      case 'title': { const t = this.store.selectedTitle(); if (t) { const def = defaultTitleStyle(t.kind); this.store.setTitleStyle(s.id, { x: 50, y: def.y, size: def.size, sx: 100, sy: 100 }); } break; }
+      case 'lyric': { const def = defaultLyricStyle(); this.set({ x: 50, y: def.y, size: def.size, sx: 100, sy: 100 }); break; }
+      case 'card': { const c = this.cardStyle(s.id); if (c) { const def = defaultCardStyles()[c.which]; this.set({ x: def.x, y: def.y, size: def.size, sx: 100, sy: 100 }); } break; }
       case 'brand': this.store.setBranding({ x: null, y: null, size: 7 }); break;
       case 'clip': this.store.setPip(s.id, false); break;
     }

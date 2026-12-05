@@ -66,6 +66,8 @@ const readPresets = (): { name: string; style: LyricStyle }[] => { try { return 
       </div></div>
     <div class="field">
       <ve-slider label="Size" [value]="s().size" [min]="30" [max]="kind() === 'sticker' ? 400 : 240" [def]="kind() === 'sticker' ? 160 : kind() === 'title' ? 90 : 100" unit="%" (changed)="set({size: $event})" />
+      <ve-slider label="Width" [value]="s().sx ?? 100" [min]="20" [max]="400" [def]="100" unit="%" (changed)="set({sx: $event})" />
+      <ve-slider label="Height" [value]="s().sy ?? 100" [min]="20" [max]="400" [def]="100" unit="%" (changed)="set({sy: $event})" />
       @if (kind() !== 'sticker') {
         <ve-slider label="Line spacing" [value]="s().lineSpacing" [min]="100" [max]="240" [def]="145" unit="%" (changed)="set({lineSpacing: $event})" />
         <ve-slider label="Word spacing" [value]="s().wordSpacing" [min]="30" [max]="300" [def]="100" unit="%" (changed)="set({wordSpacing: $event})" />

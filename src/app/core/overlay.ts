@@ -44,6 +44,7 @@ export interface Layout {
   segFirst: number[]; // index of the first word of each '|' line
   nSegs: number;
   bbox: { x: number; y: number; w: number; h: number };
+  sx: number; sy: number; // width / height stretch (1 = normal)
 }
 
 const baseSize = (W: number, H: number) => (H > W ? W * 0.085 : W * 0.05);
@@ -107,6 +108,7 @@ export function layoutLyric(ctx: CanvasRenderingContext2D, ly: Lyric, st: LyricS
     fs, sfs, lines, xc, yc, total, segFirst, nSegs: segFirst.length,
     nWords: wi,
     bbox: { x, y: y0, w: Math.max(2, x1 - x), h: Math.max(2, y1 - y0) },
+    sx: (st.sx ?? 100) / 100, sy: (st.sy ?? 100) / 100,
   };
 }
 
@@ -191,6 +193,10 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
   const ox = o.originX ?? 0, oy = o.originY ?? 0;
   ctx.save();
   if (o.mo && o.mo !== NO_MOTION) applyMotion(ctx, o.mo, L.xc - ox, L.yc - oy, o.W ?? 1920, o.H ?? 1080);
+  if (L.sx !== 1 || L.sy !== 1) {
+    // width / height stretch about the centre of the text
+    ctx.translate(L.xc - ox, L.yc - oy); ctx.scale(L.sx, L.sy); ctx.translate(-(L.xc - ox), -(L.yc - oy));
+  }
   const A0 = ctx.globalAlpha;
   if (A0 <= 0.003) { ctx.restore(); return; }
   ctx.textBaseline = 'middle';
@@ -321,10 +327,44 @@ export interface Png { b64: string; x: number; y: number; w: number; h: number }
 const strip = (url: string) => url.replace(/^data:image\/png;base64,/, '');
 
 /** The part of the frame a line can reach while it animates (full width, its height plus room for motion). */
+/** The text's box as drawn (with its width / height stretch). */
+export function visBox(L: Layout) {
+  const b = L.bbox;
+  if (L.sx === 1 && L.sy === 1) return b;
+  return { x: L.xc + (b.x - L.xc) * L.sx, y: L.yc + (b.y - L.yc) * L.sy, w: b.w * L.sx, h: b.h * L.sy };
+}
+
 export function lyricBand(L: Layout, W: number, H: number) {
-  const m = L.fs * 1.4;
-  const y = Math.max(0, Math.floor(L.bbox.y - m)), y1 = Math.min(H, Math.ceil(L.bbox.y + L.bbox.h + m));
+  const m = L.fs * 1.4 * Math.max(1, L.sy);
+  const vb = visBox(L);
+  const y = Math.max(0, Math.floor(vb.y - m)), y1 = Math.min(H, Math.ceil(vb.y + vb.h + m));
   return { x: 0, y, w: W, h: Math.max(2, y1 - y) };
+}
+
+/**
+ * The strip of the picture that moving text passes through (all its keyframes and loops), so its
+ * export frames stay small.
+ */
+export function motionBand(L: Layout, mv: Movable, start: number, end: number, W: number, H: number) {
+  const len = Math.max(0.01, end - start);
+  const ts: number[] = [];
+  for (let i = 0; i <= 60; i++) ts.push((len * i) / 60);
+  for (const k of mv.keys ?? []) ts.push(Math.min(len, Math.max(0, k.t)));
+  let y0 = Infinity, y1 = -Infinity;
+  const b = visBox(L), cx = L.xc, cy = L.yc;
+  for (const tau of ts) {
+    const m = motionAt(mv, tau, len);
+    const cs = Math.cos(m.r), sn = Math.sin(m.r);
+    for (const [px, py] of [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]]) {
+      const dx = (px - cx) * m.s, dy = (py - cy) * m.s;
+      const y = cy + dx * sn + dy * cs + m.y * H;
+      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+  }
+  const mg = L.fs * 1.4 * Math.max(1, L.sy);
+  const y = Math.max(0, Math.floor(y0 - mg)), ye = Math.min(H, Math.ceil(y1 + mg));
+  if (ye - y < 2) return { x: 0, y: 0, w: W, h: H };
+  return { x: 0, y, w: W, h: ye - y };
 }
 
 export interface FrameSeq { x: number; y: number; w: number; h: number; frames: { b64: string; dur: number }[] }
@@ -338,7 +378,7 @@ export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, sta
   const L = layoutLyric(probe, ly, st, W, H);
   const moving = hasMotion(mv);
   // text that moves can go anywhere, so its frames cover the whole picture
-  const band = moving ? { x: 0, y: 0, w: W, h: H } : lyricBand(L, W, H);
+  const band = moving ? motionBand(L, mv!, start, end, W, H) : lyricBand(L, W, H);
   const c = document.createElement('canvas');
   c.width = band.w; c.height = band.h;
   const g = c.getContext('2d')!;
@@ -373,7 +413,7 @@ export function lyricPngAt(ly: Lyric, st: LyricStyle, W: number, H: number, t: n
   const probe = document.createElement('canvas').getContext('2d')!;
   const L = layoutLyric(probe, ly, st, W, H);
   const moving = hasMotion(mv);
-  const band = moving ? { x: 0, y: 0, w: W, h: H } : lyricBand(L, W, H);
+  const band = moving ? motionBand(L, mv!, start, end, W, H) : lyricBand(L, W, H);
   const c = document.createElement('canvas');
   c.width = band.w; c.height = band.h;
   drawLyricAt(c.getContext('2d')!, L, ly, st, t, start, end, { originX: band.x, originY: band.y, mo: moving ? motionAt(mv, t - start, end - start) : undefined, W, H });

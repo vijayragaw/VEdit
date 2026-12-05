@@ -1,3 +1,5 @@
+import { inject } from '@angular/core';
+import { Settings } from './settings';
 import { isSeeThrough } from './pathutil';
 import { keysAt } from './motion';
 import { Injectable, computed, signal } from '@angular/core';
@@ -14,6 +16,7 @@ const MIN_LEN = 0.05;
 
 @Injectable({ providedIn: 'root' })
 export class Store {
+  private settings = inject(Settings);
   readonly doc = signal<Project>(newProject());
   readonly path = signal('');
   readonly dirty = signal(false);
@@ -46,14 +49,31 @@ export class Store {
   readonly openTool = signal<string | null>(null);
   /** full-screen preview: only the video, as it will export */
   readonly fullView = signal(false);
+  /** a media file being dragged from the library to the timeline (x, y: pointer on screen) */
+  readonly mediaDrag = signal<{ id: string; name: string; kind: string; x: number; y: number } | null>(null);
   /** quick transition menu opened from the button between two clips */
   readonly transMenu = signal<{ clipId: string; x: number; y: number } | null>(null);
 
   /** Adds a keyframe at the playhead to the selected picture, clip or text (with the values it has there). */
   addKeyHere(): boolean {
     const s = this.selection();
-    if (!s || (s.type !== 'clip' && s.type !== 'title')) return false;
     const t = this.time();
+    if (s?.type === 'lyric') {
+      // a lyric line: the keyframe goes on its track, counted from the line's start
+      const l = this.doc().lyrics.find((x) => x.id === s.id);
+      if (!l || l.start == null || t < l.start) return false;
+      const tau = t - l.start;
+      const tid = trackOf(this.doc(), l).id;
+      this.update((d) => {
+        const tr = d.lyricTracks.find((x) => x.id === tid);
+        if (!tr) return;
+        const ks = [...(tr.keys ?? [])];
+        if (!ks.some((k) => Math.abs(k.t - tau) < 0.04)) ks.push({ t: +tau.toFixed(3), ...keysAt(ks, tau) });
+        tr.keys = ks.sort((a, b) => a.t - b.t);
+      });
+      return true;
+    }
+    if (!s || (s.type !== 'clip' && s.type !== 'title')) return false;
     let ok = false;
     this.update((d) => {
       const m = s.type === 'clip' ? d.clips.find((c) => c.id === s.id) : d.titles.find((x) => x.id === s.id);
@@ -255,8 +275,13 @@ export class Store {
     let tr = o.track ? this.track(o.track) : undefined;
     if (!tr || (tr.kind === 'audio') !== wantAudio) tr = this.firstTrack(wantAudio ? 'audio' : 'video');
     if (!tr) return null;
-    const len = Math.max(MIN_LEN, m.kind === 'image' ? 5 : m.duration);
     const start = o.start ?? this.trackEnd(tr.id);
+    let len = Math.max(MIN_LEN, m.kind === 'image' ? 5 : m.duration);
+    // option: a new picture fills the gap to the next clip, or to the end of the song
+    if (m.kind === 'image' && this.settings.autoFill()) {
+      const { end } = this.fillTarget({ track: tr.id, start }, 'next');
+      if (end - start > 0.5) len = end - start;
+    }
     // a PNG with see-through parts on an upper video track is an overlay: show it whole, not cropped
     const vts = this.doc().tracks.filter((t) => t.kind === 'video');
     const overlay = isSeeThrough(m.path) && vts.length > 1 && tr.id !== vts[vts.length - 1].id;
@@ -319,6 +344,44 @@ export class Store {
       if (!on) { c.length = Math.min(c.length, c.region / (c.speed || 1)); c.region = c.length * (c.speed || 1); c.lead = 0; }
     });
   }
+  /** End of the song: the last music clip (or, with no music, the last clip or line). */
+  songEnd(): number {
+    const d = this.doc();
+    const aud = d.clips.filter((c) => d.media.find((m) => m.id === c.mediaId)?.kind === 'audio');
+    if (aud.length) return Math.max(...aud.map((c) => c.start + c.length));
+    return Math.max(0, ...d.clips.map((c) => c.start + c.length), ...d.lyrics.map((l) => l.end ?? l.start ?? 0));
+  }
+  /** Where a clip can grow to: the next clip on its track, else the end of the song. */
+  fillTarget(c: { id?: string; track: string; start: number }, mode: 'next' | 'end'): { end: number; blocked: boolean } {
+    const next = this.doc().clips.filter((o) => o.track === c.track && o.id !== c.id && o.start > c.start + 0.01).sort((a, b) => a.start - b.start)[0];
+    const song = this.songEnd();
+    if (mode === 'next' && next) return { end: next.start, blocked: false };
+    if (next && next.start < song) return { end: next.start, blocked: mode === 'end' };
+    return { end: song, blocked: false };
+  }
+  /**
+   * Picture or clip fills the gap to the next clip ('next') or to the end of the song ('end').
+   * A video too short for that repeats its part.
+   */
+  fillTo(id: string, mode: 'next' | 'end') {
+    const c = this.clip(id);
+    if (!c) return;
+    const { end, blocked } = this.fillTarget(c, mode);
+    if (end <= c.start + MIN_LEN) { this.notify(mode === 'end' ? 'There is no song after this clip to fill to.' : 'Nothing to fill: the next clip starts right here.'); return; }
+    const m = this.media(c.mediaId);
+    this.update((d) => {
+      const x = d.clips.find((k) => k.id === id)!;
+      const len = end - x.start, sp = x.speed || 1;
+      if (m?.kind === 'video' && !x.loop && x.inPoint + len * sp > m.duration + 1e-3) {
+        // not enough footage: repeat the part it shows now
+        x.loop = true; x.region = x.length * sp; x.lead = 0;
+      }
+      x.length = len;
+      if (m?.kind === 'video' && !x.loop) x.region = len * sp;
+    });
+    this.notify(blocked ? 'Filled up to the next clip (it starts before the song ends).' : mode === 'end' ? 'Now lasts to the end of the song.' : 'Now fills the gap to the next clip.');
+  }
+
   /** Extend a looped clip so it fills up to `end`. */
   fillLoopTo(id: string, end: number) {
     this.update((d) => {

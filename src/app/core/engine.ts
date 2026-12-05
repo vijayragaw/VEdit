@@ -6,7 +6,7 @@ import { Injectable, effect, inject, untracked } from '@angular/core';
 import { Api } from './tauri';
 import { Store } from './store';
 import { Clip, MediaItem } from './models';
-import { cardDim, cardItems, clamp, drawBranding, drawLyricAt, ease, ensureStyles, getImage, layoutLyric, Layout } from './overlay';
+import { cardDim, cardItems, clamp, drawBranding, drawLyricAt, ease, ensureStyles, getImage, layoutLyric, Layout, visBox } from './overlay';
 import { Lyric, LyricStyle, envelopeAt, projectStyles, trackOf } from './models';
 import { contentEnd, effectiveClips, layerOf, prevOf, srcAt, tailExt, transLen } from './timeline-util';
 import { transDef } from './transitions';
@@ -480,7 +480,7 @@ export class Engine {
           if (t < it.a) continue;
           const L = this.layout(ctx, it.ly, it.st, W, H);
           drawLyricAt(ctx, L, it.ly, it.st, t, it.a, it.b);
-          this.hits.push({ type: 'card', id: key + (it.ly.id === 'card-t' ? ':t' : ':s'), ...L.bbox });
+          this.hits.push({ type: 'card', id: key + (it.ly.id === 'card-t' ? ':t' : ':s'), ...visBox(L) });
         }
       }
     }
@@ -491,8 +491,10 @@ export class Engine {
       const cur = on.filter((l) => trackOf(d, l).id === tr.id).pop();
       if (!cur) continue;
       const L = this.layout(ctx, cur, tr.style, W, H);
-      drawLyricAt(ctx, L, cur, tr.style, t, cur.start!, effEnd(d.lyrics, cur, total));
-      this.hits.push({ type: 'lyric', id: cur.id, ...L.bbox });
+      const ce = effEnd(d.lyrics, cur, total);
+      const mo = motionAt(tr, t - cur.start!, ce - cur.start!);
+      drawLyricAt(ctx, L, cur, tr.style, t, cur.start!, ce, { mo, W, H });
+      this.hits.push({ type: 'lyric', id: cur.id, ...moveBox(visBox(L), mo, W, H, L.xc, L.yc) });
     }
     for (const ti of d.titles) {
       if (t < ti.start || t >= ti.end || !ti.text.trim()) continue;
@@ -500,7 +502,7 @@ export class Engine {
       const L = this.layout(ctx, ly, ti.style, W, H);
       const mo = motionAt(ti, t - ti.start, ti.end - ti.start);
       drawLyricAt(ctx, L, ly, ti.style, t, ti.start, ti.end, { mo, W, H });
-      this.hits.push({ type: 'title', id: ti.id, ...moveBox(L.bbox, mo, W, H, L.xc, L.yc) });
+      this.hits.push({ type: 'title', id: ti.id, ...moveBox(visBox(L), mo, W, H, L.xc, L.yc) });
     }
     const bb = drawBranding(ctx, this.store.branding(), W, H, () => this.requestDraw());
     if (bb) this.hits.push({ type: 'brand', id: 'brand', ...bb });

@@ -5,11 +5,13 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine } from '../core/engine';
-import { ANIM_IN, ANIM_LOOP, ANIM_OUT, Key, PicAnim, keysAt } from '../core/motion';
+import { ANIM_IN, ANIM_LOOP, ANIM_OUT, Key, Movable, PicAnim, keysAt } from '../core/motion';
+import { Project, trackOf } from '../core/models';
+import { effEnd, timed } from '../core/lyrics';
 import { Slider } from './ui';
 import { Icon } from './icons';
 
-type Item = { kind: 'clip' | 'title'; id: string };
+type Item = { kind: 'clip' | 'title' | 'track'; id: string };
 
 @Component({
   selector: 've-motion-editor',
@@ -44,7 +46,7 @@ type Item = { kind: 'clip' | 'title'; id: string };
     <button type="button" class="sm" [disabled]="onKey() < 0" (click)="delKey()" title="Remove the keyframe at the playhead">Remove</button>
     <button type="button" class="sm" [disabled]="!keys().length" (click)="clear()" title="Remove all keyframes">Clear</button>
   </div>
-  @if (!inside()) { <p class="note small">Move the playhead inside this item to set keyframes.</p> }
+  @if (!inside()) { <p class="note small">{{ item().kind === 'track' ? 'Move the playhead onto a line of this track to set keyframes.' : 'Move the playhead inside this item to set keyframes.' }}</p> }
   <div class="field"><ve-slider label="Size" [value]="cur().s * 100" [min]="5" [max]="400" [step]="1" [def]="100" unit="%" (changed)="set({s: $event / 100})" /></div>
   <div class="field"><ve-slider label="Left / right" [value]="cur().x" [min]="-100" [max]="100" [step]="0.5" [def]="0" [decimals]="1" unit="%" (changed)="set({x: $event})" /></div>
   <div class="field"><ve-slider label="Up / down" [value]="cur().y" [min]="-100" [max]="100" [step]="0.5" [def]="0" [decimals]="1" unit="%" (changed)="set({y: $event})" /></div>
@@ -71,12 +73,31 @@ export class MotionEditor {
   inOut = input(true);
   ins = ANIM_IN; outs = ANIM_OUT; loops = ANIM_LOOP;
 
-  m = computed(() => { const it = this.item(); const d = this.store.doc(); return it.kind === 'clip' ? d.clips.find((c) => c.id === it.id) : d.titles.find((t) => t.id === it.id); });
-  start = computed(() => { const m = this.m(); return !m ? 0 : 'mediaId' in m ? m.start : m.start; });
-  len = computed(() => { const m = this.m(); return !m ? 1 : 'mediaId' in m ? m.length : m.end - m.start; });
+  m = computed(() => this.find(this.store.doc(), this.item()));
+  /** for a lyric track: the line of that track on screen at the playhead (keyframes count from its start) */
+  private line = computed(() => {
+    const it = this.item(); if (it.kind !== 'track') return null;
+    const d = this.store.doc(), t = this.store.time();
+    const ls = timed(d.lyrics).filter((l) => trackOf(d, l).id === it.id && l.text.trim());
+    const total = this.store.duration();
+    return ls.filter((l) => l.start! <= t + 1e-3 && t < effEnd(d.lyrics, l, total)).pop() ?? null;
+  });
+  start = computed(() => {
+    const m = this.m(), l = this.line();
+    if (this.item().kind === 'track') return l?.start ?? 0;
+    return !m ? 0 : (m as unknown as { start: number }).start;
+  });
+  len = computed(() => {
+    const m = this.m(), l = this.line();
+    if (this.item().kind === 'track') return l ? effEnd(this.store.doc().lyrics, l, this.store.duration()) - l.start! : 1;
+    return !m ? 1 : 'mediaId' in m ? (m as unknown as { length: number }).length : (m as unknown as { end: number; start: number }).end - (m as unknown as { start: number }).start;
+  });
+  private find(d: Project, it: Item): Movable | undefined {
+    return it.kind === 'clip' ? d.clips.find((c) => c.id === it.id) : it.kind === 'title' ? d.titles.find((t) => t.id === it.id) : d.lyricTracks.find((t) => t.id === it.id);
+  }
   keys = computed(() => [...(this.m()?.keys ?? [])].sort((a, b) => a.t - b.t));
   tau = computed(() => this.store.time() - this.start());
-  inside = computed(() => this.tau() >= -1e-3 && this.tau() <= this.len() + 1e-3);
+  inside = computed(() => (this.item().kind !== 'track' || !!this.line()) && this.tau() >= -1e-3 && this.tau() <= this.len() + 1e-3);
   cur = computed(() => keysAt(this.keys(), this.tau()));
   onKey = computed(() => this.keys().findIndex((k) => Math.abs(k.t - this.tau()) < 0.04));
   prevKey = computed(() => [...this.keys()].reverse().find((k) => k.t < this.tau() - 0.04));
@@ -89,7 +110,7 @@ export class MotionEditor {
   private edit(fn: (m: { keys?: Key[] | null; animIn?: PicAnim | null; animOut?: PicAnim | null; animLoop?: PicAnim | null }) => void, merge?: string) {
     const it = this.item();
     this.store.update((d) => {
-      const m = it.kind === 'clip' ? d.clips.find((c) => c.id === it.id) : d.titles.find((t) => t.id === it.id);
+      const m = this.find(d, it);
       if (m) fn(m);
     }, merge);
   }

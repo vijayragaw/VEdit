@@ -24,6 +24,8 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Transition button between two clips on the timeline with a quick menu (recent ones first), and a Transitions panel with tiles that show each effect, search, groups and Favourites
 - Motion: keyframes (size, position, turn, opacity) with ◆ marks on the timeline (K adds one), and picture animations In / Out / Loop (fade, grow, slide, turn, pop; Ken Burns slow zoom, pulse, heartbeat, float, swing, shake, spin) for pictures, clips and text
 - Full-screen preview (F): only the video, as it will export; controls appear on mouse move
+- Drag files from the media library onto any track (drop line shows where); Fill to next clip / Stretch to end of song; option for new pictures to fill the gap
+- Text width and height can be stretched (side handles on the player, or Width / Height sliders); lyric tracks have Motion too (keyframes and loops)
 - Transparent PNG overlays stay see-through in the export
 - Music visualizer: bars or a wave that move with the song, any colour, size and place
 - Text and stickers on the video (Text row on the timeline), 12 text styles; each line of a text can appear at its own time with its own animation

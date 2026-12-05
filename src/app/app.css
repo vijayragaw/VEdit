@@ -38,3 +38,5 @@
 .toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);max-width:70vw;padding:10px 16px;background:var(--bg4);border:1px solid var(--line2);border-radius:9px;box-shadow:0 10px 30px rgba(0,0,0,.5);white-space:pre-wrap;z-index:50;user-select:text}
 .toast.err{border-color:var(--err);background:#3a1a22}
 .drop{position:fixed;inset:0;background:rgba(32,197,208,.18);border:3px dashed var(--ac);display:grid;place-items:center;font-size:22px;font-weight:600;z-index:60;pointer-events:none}
+
+.dragghost{position:fixed;z-index:500;pointer-events:none;background:var(--ac);color:var(--on-ac);font-size:12px;font-weight:600;padding:4px 10px;border-radius:12px;box-shadow:0 4px 14px rgba(0,0,0,.5);max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

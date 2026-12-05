@@ -38,6 +38,11 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
       @switch (tab()) {
         @case ('video') {
           @if (kind() !== 'audio') {
+            <div class="sec">Length</div>
+            <div class="row wrap">
+              <button type="button" class="sm" (click)="store.fillTo(c.id, 'next')" title="Make it last until the next clip on its track starts (no gap)">⇥ Fill to next clip</button>
+              <button type="button" class="sm" (click)="store.fillTo(c.id, 'end')" title="Make it last until the song ends. A video that is too short repeats its part">⇥| Stretch to end of song</button>
+            </div>
             <div class="sec">Picture</div>
             <div class="seg" role="group" aria-label="Picture fit">
               @for (f of fits; track f.v) { <button type="button" [class.on]="c.fit === f.v" (click)="store.setClip(c.id, {fit: f.v})" [title]="f.t">{{ f.l }}</button> }
@@ -261,6 +266,15 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
           </div>
           <ve-style-editor [s]="curTrack().style" kind="lyrics" part="anim" (patch)="setStyle($event)" />
         }
+        @case ('move') {
+          <div class="trks">
+            @for (tr of store.doc().lyricTracks; track tr.id) {
+              <button type="button" class="tk" [class.on]="tr.id === curTrack().id" (click)="store.curTrack.set(tr.id)">{{ tr.name }}</button>
+            }
+          </div>
+          <p class="mute small" style="margin-top:0">Motion for every line on <b>{{ curTrack().name }}</b>. Keyframe times count from the start of each line, so every line moves the same way.</p>
+          <ve-motion-editor [item]="{ kind: 'track', id: curTrack().id }" [inOut]="false" />
+        }
         @case ('project') {
           <div class="sec">Video shape</div>
           <div class="seg">
@@ -390,7 +404,7 @@ export class Inspector {
     if (m === 'title') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'move', l: 'Motion', icon: 'move' }];
     if (m === 'card') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }];
     if (m === 'brand') return [{ id: 'text', l: 'Logo', icon: 'image' }];
-    return [{ id: 'text', l: 'Lyrics text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'project', l: 'Project', icon: 'details' }];
+    return [{ id: 'text', l: 'Lyrics text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'move', l: 'Motion', icon: 'move' }, { id: 'project', l: 'Project', icon: 'details' }];
   });
   headTitle = computed(() => {
     const m = this.mode();

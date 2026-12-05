@@ -5,18 +5,20 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine } from '../core/engine';
+import { Dialogs } from './dialog';
 import { ANIM_IN, ANIM_LOOP, ANIM_OUT, Key, Movable, PicAnim, keysAt } from '../core/motion';
 import { Project, trackOf } from '../core/models';
 import { effEnd, timed } from '../core/lyrics';
 import { Slider } from './ui';
 import { Icon } from './icons';
 
-type Item = { kind: 'clip' | 'title' | 'track'; id: string };
+type Item = { kind: 'clip' | 'title' | 'track' | 'line'; id: string };
 
 @Component({
   selector: 've-motion-editor',
   imports: [Slider, Icon],
   template: `
+  <label class="inl" title="Off: keyframes and animations are kept but not used (player and export)"><input type="checkbox" [checked]="!m()?.motionOff" (change)="setOn($any($event.target).checked)" /> Motion on</label>
   @if (inOut()) {
     <div class="sec">Picture animation</div>
     <div class="field"><label>In</label>
@@ -67,6 +69,7 @@ type Item = { kind: 'clip' | 'title' | 'track'; id: string };
 export class MotionEditor {
   store = inject(Store);
   engine = inject(Engine);
+  dialogs = inject(Dialogs);
   Math = Math;
   item = input.required<Item>();
   /** In / Out animations (pictures and clips; texts have their own enter and exit) */
@@ -76,23 +79,25 @@ export class MotionEditor {
   m = computed(() => this.find(this.store.doc(), this.item()));
   /** for a lyric track: the line of that track on screen at the playhead (keyframes count from its start) */
   private line = computed(() => {
-    const it = this.item(); if (it.kind !== 'track') return null;
+    const it = this.item(); if (it.kind !== 'track' && it.kind !== 'line') return null;
     const d = this.store.doc(), t = this.store.time();
+    if (it.kind === 'line') return timed(d.lyrics).find((l) => l.id === it.id) ?? null;
     const ls = timed(d.lyrics).filter((l) => trackOf(d, l).id === it.id && l.text.trim());
     const total = this.store.duration();
     return ls.filter((l) => l.start! <= t + 1e-3 && t < effEnd(d.lyrics, l, total)).pop() ?? null;
   });
   start = computed(() => {
     const m = this.m(), l = this.line();
-    if (this.item().kind === 'track') return l?.start ?? 0;
+    if (this.item().kind === 'track' || this.item().kind === 'line') return l?.start ?? 0;
     return !m ? 0 : (m as unknown as { start: number }).start;
   });
   len = computed(() => {
     const m = this.m(), l = this.line();
-    if (this.item().kind === 'track') return l ? effEnd(this.store.doc().lyrics, l, this.store.duration()) - l.start! : 1;
+    if (this.item().kind === 'track' || this.item().kind === 'line') return l ? effEnd(this.store.doc().lyrics, l, this.store.duration()) - l.start! : 1;
     return !m ? 1 : 'mediaId' in m ? (m as unknown as { length: number }).length : (m as unknown as { end: number; start: number }).end - (m as unknown as { start: number }).start;
   });
   private find(d: Project, it: Item): Movable | undefined {
+    if (it.kind === 'line') return d.lyrics.find((l) => l.id === it.id)?.motion ?? undefined;
     return it.kind === 'clip' ? d.clips.find((c) => c.id === it.id) : it.kind === 'title' ? d.titles.find((t) => t.id === it.id) : d.lyricTracks.find((t) => t.id === it.id);
   }
   keys = computed(() => [...(this.m()?.keys ?? [])].sort((a, b) => a.t - b.t));
@@ -107,7 +112,7 @@ export class MotionEditor {
     return [ANIM_IN.find((a) => a.id === m?.animIn?.kind)?.desc, ANIM_LOOP.find((a) => a.id === m?.animLoop?.kind)?.desc, ANIM_OUT.find((a) => a.id === m?.animOut?.kind)?.desc].filter(Boolean).join(' ');
   });
 
-  private edit(fn: (m: { keys?: Key[] | null; animIn?: PicAnim | null; animOut?: PicAnim | null; animLoop?: PicAnim | null }) => void, merge?: string) {
+  private edit(fn: (m: Movable) => void, merge?: string) {
     const it = this.item();
     this.store.update((d) => {
       const m = this.find(d, it);
@@ -118,6 +123,7 @@ export class MotionEditor {
     const dflt = which === 'animLoop' ? 0 : Math.min(0.8, this.len() / 3);
     this.edit((m) => { m[which] = kind ? { kind, dur: m[which]?.dur || dflt } : null; });
   }
+  setOn(on: boolean) { this.edit((m) => { m.motionOff = !on; }); }
   setDur(which: 'animIn' | 'animOut', v: number) { this.edit((m) => { const a = m[which]; if (a) a.dur = v; }, 'ad' + which); }
 
   /** set values at the playhead: updates the keyframe there or makes one */
@@ -134,6 +140,10 @@ export class MotionEditor {
   }
   addKey() { if (this.onKey() < 0) this.set({}); }
   delKey() { const i = this.onKey(); if (i >= 0) { const t = this.keys()[i].t; this.edit((m) => { m.keys = (m.keys ?? []).filter((k) => Math.abs(k.t - t) > 1e-6); }); } }
-  clear() { this.edit((m) => { m.keys = []; }); }
+  async clear() {
+    const n = this.keys().length;
+    if (n > 1 && !(await this.dialogs.confirm('Remove all keyframes?', `All ${n} keyframes of this item are removed; it stops moving (its In / Out / Loop animations stay).`, 'Remove all'))) return;
+    this.edit((m) => { m.keys = []; });
+  }
   go(dir: number) { const k = dir < 0 ? this.prevKey() : this.nextKey(); if (k) this.engine.seek(this.start() + k.t); }
 }

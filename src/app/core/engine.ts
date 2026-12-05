@@ -5,11 +5,13 @@
 import { Injectable, effect, inject, untracked } from '@angular/core';
 import { Api } from './tauri';
 import { Store } from './store';
-import { Clip, MediaItem } from './models';
+import { Clip, MediaItem, lineMotion, lineStyle, defaultEffect, ratioOf } from './models';
 import { cardDim, cardItems, clamp, drawBranding, drawLyricAt, ease, ensureStyles, getImage, layoutLyric, Layout, visBox } from './overlay';
 import { Lyric, LyricStyle, envelopeAt, projectStyles, trackOf } from './models';
 import { contentEnd, effectiveClips, layerOf, prevOf, srcAt, tailExt, transLen } from './timeline-util';
 import { transDef } from './transitions';
+import { CANVAS_BLEND, prepPicture } from './cutout';
+import { applyFx } from './effects';
 import { NO_MOTION, applyMotion, motionAt } from './motion';
 import { effEnd, timed, titleAsLyric } from './lyrics';
 
@@ -95,7 +97,11 @@ export class Engine {
 
   /** Preview size depends on the project shape, or tall while previewing a Short. */
   get tall(): boolean {
-    return this.store.activeShort() != null || this.store.doc().aspect === '9:16';
+    return this.ratio < 1;
+  }
+  /** width / height of the preview */
+  get ratio(): number {
+    return this.store.activeShort() != null ? 9 / 16 : ratioOf(this.store.doc().aspect);
   }
 
   private range(): [number, number] {
@@ -279,7 +285,8 @@ export class Engine {
   /** canvas size: sharper in the full-screen preview */
   size(): [number, number] {
     const k = this.store.fullView() ? 2 : 1;
-    return this.tall ? [540 * k, 960 * k] : [960 * k, 540 * k];
+    const r = this.ratio;
+    return r >= 1 ? [960 * k, Math.round((960 / r) * k)] : [Math.round(960 * r * k), 960 * k];
   }
 
   draw(t: number) {
@@ -318,6 +325,8 @@ export class Engine {
       if (t < c.start || t >= c.start + c.length) continue;
       this.drawClip(ctx, c, m, t, W, H, !!a && !!def);
     }
+    // effects layer: over all the video, under the text
+    for (const f of d.fx ?? []) if (f.on !== false && t >= f.start && t < f.end) applyFx(ctx, f, t, W, H, this.store.beatGrid());
     this.drawOverlays(ctx, t, W, H);
     this.onDrawn?.();
   }
@@ -345,8 +354,11 @@ export class Engine {
       if (e && e.readyState >= 2 && e.videoWidth) { src = e; sw = e.videoWidth; sh = e.videoHeight; }
     }
     if (!src) return;
+    // crop / turn / flip, green screen and mask
+    const pre = prepPicture(c.id, c, src, sw, sh);
+    if (pre) { src = pre.src; sw = pre.w; sh = pre.h; }
     const local = t - c.start;
-    const ef = c.effect;
+    const ef = c.effect.off ? defaultEffect() : c.effect; // grade switched off: plain picture
     const f: string[] = [];
     if (ef.brightness) f.push(`brightness(${1 + ef.brightness})`);
     if (ef.contrast !== 1) f.push(`contrast(${ef.contrast})`);
@@ -357,6 +369,7 @@ export class Engine {
     if (ef.hue) f.push(`hue-rotate(${ef.hue}deg)`);
     ctx.save();
     ctx.filter = f.length ? f.join(' ') : 'none';
+    if (c.blend && c.blend.on !== false && c.blend.mode !== 'normal') ctx.globalCompositeOperation = CANVAS_BLEND[c.blend.mode];
     let alpha = 1, dx = 0, dy = 0, blackA = 0, flash = false;
     const ti = c.transitionIn;
     if (!mixed && ti && ti.duration > 0.01 && local < ti.duration) {
@@ -490,10 +503,11 @@ export class Engine {
     for (const tr of d.lyricTracks) {
       const cur = on.filter((l) => trackOf(d, l).id === tr.id).pop();
       if (!cur) continue;
-      const L = this.layout(ctx, cur, tr.style, W, H);
+      const st = lineStyle(d, cur);
+      const L = this.layout(ctx, cur, st, W, H);
       const ce = effEnd(d.lyrics, cur, total);
-      const mo = motionAt(tr, t - cur.start!, ce - cur.start!);
-      drawLyricAt(ctx, L, cur, tr.style, t, cur.start!, ce, { mo, W, H });
+      const mo = motionAt(lineMotion(d, cur), t - cur.start!, ce - cur.start!);
+      drawLyricAt(ctx, L, cur, st, t, cur.start!, ce, { mo, W, H });
       this.hits.push({ type: 'lyric', id: cur.id, ...moveBox(visBox(L), mo, W, H, L.xc, L.yc) });
     }
     for (const ti of d.titles) {

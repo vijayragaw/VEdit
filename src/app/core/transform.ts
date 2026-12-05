@@ -5,7 +5,7 @@
 import { Injectable, inject } from '@angular/core';
 import { Store } from './store';
 import { Engine } from './engine';
-import { LyricStyle, defaultCardStyles, defaultLyricStyle, defaultTitleStyle, trackOf } from './models';
+import { LyricStyle, defaultCardStyles, defaultLyricStyle, defaultTitleStyle, trackOf, lineStyle } from './models';
 
 export interface Place { x: number; y: number; size: number; sx?: number; sy?: number }
 
@@ -15,7 +15,11 @@ export class Transform {
   private engine = inject(Engine);
 
   /** True when the selection is something that can be moved on the player. */
-  movable(): boolean { return this.get() != null; }
+  movable(): boolean {
+    const s = this.store.selection();
+    if (s && this.store.lockedName(s.type, s.id)) return false; // on a locked track
+    return this.get() != null;
+  }
 
   private cardStyle(id: string): { key: 'intro' | 'outro'; which: 'style' | 'subStyle'; st: LyricStyle } | null {
     const [k, w] = id.split(':');
@@ -29,7 +33,7 @@ export class Transform {
     if (!s) return null;
     switch (s.type) {
       case 'title': { const t = d.titles.find((x) => x.id === s.id); return t ? { x: t.style.x, y: t.style.y, size: t.style.size, sx: t.style.sx ?? 100, sy: t.style.sy ?? 100 } : null; }
-      case 'lyric': { const l = d.lyrics.find((x) => x.id === s.id); if (!l) return null; const st = trackOf(d, l).style; return { x: st.x, y: st.y, size: st.size, sx: st.sx ?? 100, sy: st.sy ?? 100 }; }
+      case 'lyric': { const l = d.lyrics.find((x) => x.id === s.id); if (!l) return null; const st = lineStyle(d, l); return { x: st.x, y: st.y, size: st.size, sx: st.sx ?? 100, sy: st.sy ?? 100 }; }
       case 'card': { const c = this.cardStyle(s.id); return c ? { x: c.st.x, y: c.st.y, size: c.st.size, sx: c.st.sx ?? 100, sy: c.st.sy ?? 100 } : null; }
       case 'brand': {
         const b = this.store.branding();
@@ -58,7 +62,7 @@ export class Transform {
     };
     switch (s.type) {
       case 'title': this.store.setTitleStyle(s.id, pos(p)); break;
-      case 'lyric': { const l = this.store.doc().lyrics.find((x) => x.id === s.id); if (l) this.store.setTrackStyle(trackOf(this.store.doc(), l).id, pos(p)); break; }
+      case 'lyric': { const l = this.store.doc().lyrics.find((x) => x.id === s.id); if (l?.style) this.store.setLineStyle(l.id, pos(p)); else if (l) this.store.setTrackStyle(trackOf(this.store.doc(), l).id, pos(p)); break; }
       case 'card': {
         const c = this.cardStyle(s.id);
         if (c) this.store.update((d) => { Object.assign(d.cards[c.key][c.which], pos(p)); }, 'cardpos' + s.id);

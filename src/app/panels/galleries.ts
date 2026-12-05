@@ -1,9 +1,10 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, OnDestroy, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import { Store } from '../core/store';
 import { Api } from '../core/tauri';
 import { Effect, LyricStyle, defaultEffect } from '../core/models';
 import { Icon } from '../ui/icons';
 import { TransPicker } from './transition-picker';
+import { FX, FX_GROUPS, FxDef, applyFx } from '../core/effects';
 
 /* ------------------------------------------------------------------ Text */
 interface TextPreset { name: string; text: string; st: Partial<LyricStyle> }
@@ -186,4 +187,63 @@ export class FilterGallery {
 })
 export class TransitionGallery {
   store = inject(Store);
+}
+
+/* ------------------------------------------------------------------ Effects */
+@Component({
+  selector: 've-fx-tile',
+  template: `<button type="button" class="tile" (click)="pick.emit()" (pointerenter)="play()" (pointerleave)="stop()" [title]="def().name + ' — ' + def().desc">
+    <canvas #cv width="160" height="90"></canvas><span class="nm">{{ def().name }}</span></button>`,
+  styles: [`
+    .tile{display:flex;flex-direction:column;gap:4px;padding:0;background:transparent;border:0;width:100%;cursor:pointer}
+    canvas{width:100%;aspect-ratio:16/9;border-radius:7px;border:2px solid transparent;background:#000;display:block}
+    .tile:hover canvas{border-color:var(--ac)}
+    .nm{font-size:11px;color:var(--ink2);text-align:center}
+  `],
+})
+export class FxTile implements AfterViewInit, OnDestroy {
+  def = input.required<FxDef>();
+  pick = output<void>();
+  private cv = viewChild.required<ElementRef<HTMLCanvasElement>>('cv');
+  private raf = 0;
+  ngAfterViewInit() { this.frame(0.4); }
+  ngOnDestroy() { cancelAnimationFrame(this.raf); }
+  private frame(t: number) {
+    const c = this.cv().nativeElement, x = c.getContext('2d')!;
+    const g = x.createLinearGradient(0, 0, 0, 90); g.addColorStop(0, '#2b4c9a'); g.addColorStop(1, '#f0a35e');
+    x.save(); x.globalAlpha = 1; x.filter = 'none'; x.globalCompositeOperation = 'source-over';
+    x.fillStyle = g; x.fillRect(0, 0, 160, 90);
+    x.fillStyle = '#fff3c2'; x.beginPath(); x.arc(110, 50, 14, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#1d2a4a'; x.beginPath(); x.moveTo(0, 90); x.lineTo(50, 45); x.lineTo(95, 90); x.fill();
+    x.restore();
+    applyFx(x, { id: 't', kind: this.def().id, start: 0, end: 9, strength: 0.8, effect: { ...defaultEffect(), saturation: 1.6, contrast: 1.2, vignette: true } }, t, 160, 90, { period: 0.5, phase: 0 });
+  }
+  play() { cancelAnimationFrame(this.raf); const t0 = performance.now(); const s = () => { this.frame((performance.now() - t0) / 1000); this.raf = requestAnimationFrame(s); }; this.raf = requestAnimationFrame(s); }
+  stop() { cancelAnimationFrame(this.raf); this.frame(0.4); }
+}
+
+@Component({
+  selector: 've-fx-gallery',
+  imports: [FxTile],
+  template: `
+  <div class="scroll">
+    <p class="note">Click an effect to put it on the <b>Effects</b> row at the playhead. It works on all the video below it, under the lyrics. Hover a tile to see it move.</p>
+    @for (g of groups; track g) {
+      <div class="gh">{{ g }}</div>
+      <div class="grid">
+        @for (f of byGroup(g); track f.id) { <ve-fx-tile [def]="f" (pick)="store.addFx(f.id)" /> }
+      </div>
+    }
+  </div>`,
+  styles: [`
+    :host{display:block;height:100%}.scroll{height:100%;overflow:auto;padding:12px}
+    .note{background:var(--bg2);border:1px dashed var(--line2);border-radius:8px;padding:8px;margin-top:0;color:var(--ink2);font-size:12px}
+    .gh{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:10px 0 6px}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  `],
+})
+export class FxGallery {
+  store = inject(Store);
+  groups = FX_GROUPS;
+  byGroup(g: string) { return FX.filter((f) => f.group === g); }
 }

@@ -1,3 +1,4 @@
+import { Dialogs } from '../ui/dialog';
 import { Component, HostListener, inject, input, output, signal } from '@angular/core';
 import { FIXED_KEYS, SHORTCUTS, Settings, THEMES, keyLabel, keyName } from '../core/settings';
 import { Icon } from '../ui/icons';
@@ -50,7 +51,7 @@ import { Icon } from '../ui/icons';
           <div class="sec">Fixed</div>
           @for (k of fixed; track k.label) { <div class="kr"><span class="kl">{{ k.label }}</span><span class="mute small">{{ k.keys }}</span></div> }
           @if (note()) { <p class="note">{{ note() }}</p> }
-          <div class="row" style="margin-top:12px"><button type="button" class="sm" (click)="s.resetKeys(); note.set('All shortcuts are back to their defaults.')">Reset all shortcuts</button></div>
+          <div class="row" style="margin-top:12px"><button type="button" class="sm" (click)="resetKeys()">Reset all shortcuts</button></div>
         }
       </div>
     </div>
@@ -83,6 +84,11 @@ import { Icon } from '../ui/icons';
   `],
 })
 export class SettingsDialog {
+  private dialogs = inject(Dialogs);
+  async resetKeys() {
+    if (!(await this.dialogs.confirm('Reset all shortcuts?', 'Every shortcut you changed goes back to its default key.', 'Reset all'))) return;
+    this.s.resetKeys(); this.note.set('All shortcuts are back to their defaults.');
+  }
   s = inject(Settings);
   start = input<'look' | 'keys'>('look');
   closed = output<void>();

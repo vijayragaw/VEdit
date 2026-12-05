@@ -1,12 +1,14 @@
 import { inject } from '@angular/core';
 import { Settings } from './settings';
+import { Dialogs } from '../ui/dialog';
+import { BeatGrid, Fx } from './effects';
 import { isSeeThrough } from './pathutil';
 import { keysAt } from './motion';
 import { Injectable, computed, signal } from '@angular/core';
-import { Api } from './tauri';
+import { Api, SoundInfo } from './tauri';
 import { dirname, join, relative, resolve } from './pathutil';
 import {
-  Branding, Clip, EnterAnim, Lyric, LyricStyle, LyricTrack, MediaItem, Project, Selection, Short, Title, Track, defaultBranding, defaultEffect,
+  Branding, Clip, Effect, EnterAnim, Lyric, LyricStyle, LyricTrack, MediaItem, Project, Selection, Short, Title, Track, defaultBranding, defaultEffect,
   defaultTitleStyle, migrateProject, newProject, trackOf, uid,
 } from './models';
 import { effEnd, joinRows, makeLyrics, timed } from './lyrics';
@@ -17,6 +19,7 @@ const MIN_LEN = 0.05;
 @Injectable({ providedIn: 'root' })
 export class Store {
   private settings = inject(Settings);
+  private dialogs = inject(Dialogs);
   readonly doc = signal<Project>(newProject());
   readonly path = signal('');
   readonly dirty = signal(false);
@@ -54,6 +57,86 @@ export class Store {
   /** quick transition menu opened from the button between two clips */
   readonly transMenu = signal<{ clipId: string; x: number; y: number } | null>(null);
 
+  /** colour grade kept by Copy grade */
+  readonly gradeClip = signal<{ effect: Effect; darkness: number } | null>(null);
+  copyGrade(id: string) {
+    const c = this.clip(id); if (!c) return;
+    this.gradeClip.set({ effect: structuredClone(c.effect), darkness: c.darkness ?? 0 });
+    this.notify('Grade copied. Select other clips and Paste grade.');
+  }
+  /** Puts a colour grade (filter look, adjust settings, darkness) on clips; length, place and speed stay. */
+  setGrade(ids: string[], g: { effect: Effect; darkness: number }) {
+    const vis = new Set(this.doc().clips.filter((c) => this.media(c.mediaId)?.kind !== 'audio').map((c) => c.id));
+    const n = ids.filter((i) => vis.has(i)).length;
+    this.update((d) => { for (const c of d.clips) if (ids.includes(c.id) && vis.has(c.id)) { c.effect = structuredClone(g.effect); c.darkness = g.darkness; } });
+    return n;
+  }
+  /** Which clips "apply grade" reaches: all pictures and videos, the same track, or the Ctrl+clicked ones. */
+  gradeTargets(fromId: string, scope: 'all' | 'track' | 'picked'): string[] {
+    const d = this.doc(), from = this.clip(fromId);
+    const vis = d.clips.filter((c) => this.media(c.mediaId)?.kind !== 'audio');
+    if (scope === 'all') return vis.map((c) => c.id);
+    if (scope === 'track') return vis.filter((c) => c.track === from?.track).map((c) => c.id);
+    return this.picked().filter((p) => p.type === 'clip').map((p) => p.id);
+  }
+
+  /** Change the own look of one lyric line. */
+  setLineStyle(id: string, p: Partial<LyricStyle>) {
+    this.update((d) => { const l = d.lyrics.find((x) => x.id === id); if (l?.style) Object.assign(l.style, p); }, 'ls' + id + Object.keys(p).join());
+  }
+  /** Give a lyric line its own look and motion (a copy of its track's), or go back to the track's. */
+  setLineOwn(id: string, own: boolean) {
+    this.update((d) => {
+      const l = d.lyrics.find((x) => x.id === id);
+      if (!l) return;
+      if (own) {
+        const tr = trackOf(d, l);
+        l.style = structuredClone(tr.style);
+        l.motion = structuredClone({ keys: tr.keys ?? null, animIn: tr.animIn ?? null, animOut: tr.animOut ?? null, animLoop: tr.animLoop ?? null });
+      } else { l.style = null; l.motion = null; }
+    });
+  }
+  /** Copy one line's own look and motion to other lines (or remove theirs when it has none). */
+  copyLineLook(fromId: string, toIds: string[]) {
+    this.update((d) => {
+      const f = d.lyrics.find((x) => x.id === fromId);
+      if (!f) return;
+      for (const l of d.lyrics) if (toIds.includes(l.id) && l.id !== fromId) { l.style = f.style ? structuredClone(f.style) : null; l.motion = f.motion ? structuredClone(f.motion) : null; }
+    });
+  }
+  /** One track's look, animation and motion for every lyric track (each keeps its place on screen). */
+  trackLookToAll(id: string) {
+    this.update((d) => {
+      const src = d.lyricTracks.find((t) => t.id === id);
+      if (!src) return;
+      for (const t of d.lyricTracks) {
+        if (t.id === id) continue;
+        const keep = { x: t.style.x, y: t.style.y };
+        t.style = { ...structuredClone(src.style), ...keep };
+        t.keys = structuredClone(src.keys ?? null); t.animIn = src.animIn ?? null; t.animOut = src.animOut ?? null; t.animLoop = src.animLoop ?? null;
+      }
+    });
+  }
+
+  /** Lock or unlock a track ('text' = the Text row). */
+  toggleLock(id: string) {
+    this.update((d) => {
+      if (id === 'text') { d.textLocked = !d.textLocked; return; }
+      if (id === 'fx') { d.fxLocked = !d.fxLocked; return; }
+      const t = d.tracks.find((x) => x.id === id) ?? d.lyricTracks.find((x) => x.id === id);
+      if (t) t.locked = !t.locked;
+    });
+  }
+  /** Name of the locked track an item is on, or null. */
+  lockedName(type: string, id: string): string | null {
+    const d = this.doc();
+    if (type === 'clip') { const c = d.clips.find((x) => x.id === id); const t = c && d.tracks.find((x) => x.id === c.track); return t?.locked ? t.name : null; }
+    if (type === 'lyric') { const l = d.lyrics.find((x) => x.id === id); const t = l && trackOf(d, l); return t?.locked ? t.name : null; }
+    if (type === 'title') return d.textLocked ? 'Text' : null;
+    if (type === 'fx') return d.fxLocked ? 'Effects' : null;
+    return null;
+  }
+
   /** Adds a keyframe at the playhead to the selected picture, clip or text (with the values it has there). */
   addKeyHere(): boolean {
     const s = this.selection();
@@ -65,7 +148,8 @@ export class Store {
       const tau = t - l.start;
       const tid = trackOf(this.doc(), l).id;
       this.update((d) => {
-        const tr = d.lyricTracks.find((x) => x.id === tid);
+        // a line with its own motion gets the keyframe itself
+        const tr = d.lyrics.find((x) => x.id === l.id)?.motion ?? d.lyricTracks.find((x) => x.id === tid);
         if (!tr) return;
         const ks = [...(tr.keys ?? [])];
         if (!ks.some((k) => Math.abs(k.t - tau) < 0.04)) ks.push({ t: +tau.toFixed(3), ...keysAt(ks, tau) });
@@ -142,13 +226,19 @@ export class Store {
     const cur = this.doc();
     const now = Date.now();
     const coalesce = !!key && key === this.lastKey && now - this.lastTime < 800;
+    const next = structuredClone(cur);
+    fn(next);
+    // locked tracks: refuse any change to what is on them (before it goes into the undo history)
+    const blocked = lockBreak(cur, next);
+    if (blocked) {
+      this.notify(`${blocked} is locked. Click its 🔒 to unlock it.`);
+      return;
+    }
     if (this.gesture) {
       if (!this.gestureStarted) { this.pushHistory(cur); this.gestureStarted = true; }
     } else if (!coalesce) {
       this.pushHistory(cur);
     }
-    const next = structuredClone(cur);
-    fn(next);
     this.doc.set(next);
     this.lastKey = key;
     this.lastTime = now;
@@ -236,6 +326,106 @@ export class Store {
   async ensurePeaks(m: MediaItem) {
     if (!m.hasAudio || this.peaks.has(m.id)) return;
     try { this.peaks.set(m.id, await Api.waveform(m.path)); this.peaksVersion.update((v) => v + 1); } catch { /* no audio */ }
+    // songs: find where someone sings and where the beats are (on this computer, a few seconds)
+    if (m.kind === 'audio' && !this.sound.has(m.id)) {
+      try { this.sound.set(m.id, await Api.soundInfo(m.path)); this.soundVersion.update((v) => v + 1); } catch { /* optional */ }
+    }
+  }
+  /** voice parts and beats of each song (by media id) */
+  readonly sound = new Map<string, SoundInfo>();
+  readonly soundVersion = signal(0);
+  /** Song times (seconds in the file) placed on the timeline, for every music clip whose track is heard. */
+  private songTimes(pick: (s: SoundInfo) => number[]): number[] {
+    this.soundVersion();
+    const d = this.doc();
+    const out: number[] = [];
+    for (const c of d.clips) {
+      const s = this.sound.get(c.mediaId);
+      if (!s || d.tracks.find((t) => t.id === c.track)?.muted || !c.audioOn) continue;
+      const sp = c.speed || 1;
+      for (const m of pick(s)) {
+        if (c.loop && c.region > 0) {
+          // repeated part: every time this moment comes round
+          const r0 = c.inPoint, rl = c.region;
+          if (m < r0 || m >= r0 + rl) continue;
+          for (let k = 0; ; k++) {
+            const tl = c.start + (k * rl + (m - r0) - c.lead) / sp;
+            if (tl > c.start + c.length) break;
+            if (tl >= c.start) out.push(tl);
+          }
+        } else {
+          const tl = c.start + (m - c.inPoint) / sp;
+          if (tl >= c.start - 1e-3 && tl <= c.start + c.length) out.push(tl);
+        }
+      }
+    }
+    return out.sort((a, b) => a - b);
+  }
+  /** where singing starts, on the timeline */
+  readonly voiceStarts = computed(() => this.songTimes((s) => s.voice.map((v) => v[0])));
+  /** beats on the timeline */
+  readonly beatTimes = computed(() => this.songTimes((s) => s.beats));
+  /** the next (dir 1) or previous (dir -1) place where singing starts */
+  voiceStartFrom(t: number, dir: 1 | -1): number | null {
+    const v = this.voiceStarts();
+    return dir > 0 ? v.find((x) => x > t + 0.05) ?? null : [...v].reverse().find((x) => x < t - 0.05) ?? null;
+  }
+  /** beat timing for beat effects (from the song's beats) */
+  readonly beatGrid = computed<BeatGrid | null>(() => {
+    const b = this.beatTimes();
+    if (b.length < 4) return null;
+    const ds = b.slice(1).map((x, i) => x - b[i]).sort((x, y) => x - y);
+    return { period: ds[Math.floor(ds.length / 2)], phase: b[0] };
+  });
+  /* ---------------- effects layer ---------------- */
+  addFx(kind: string) {
+    const t = this.time(), id = uid();
+    const end = Math.min(this.songEnd() > t + 1 ? this.songEnd() : t + 4, t + 4);
+    this.update((d) => {
+      d.fx = [...(d.fx ?? []), { id, kind, start: +t.toFixed(2), end: +Math.max(t + 1, end).toFixed(2), strength: 0.6, on: true, effect: kind === 'adjust' ? defaultEffect() : undefined }];
+    });
+    this.selection.set({ type: 'fx', id });
+  }
+  updateFx(id: string, p: Partial<Fx>, key = '') { this.update((d) => { const f = d.fx?.find((x) => x.id === id); if (f) Object.assign(f, p); }, key); }
+  removeFx(id: string) { this.update((d) => { d.fx = (d.fx ?? []).filter((x) => x.id !== id); }); if (this.selection()?.id === id) this.selection.set(null); }
+
+  /** Places lyric lines in order on the parts where someone sings. Returns how many were placed. */
+  autoPlaceLines(): number {
+    const parts: [number, number][] = [];
+    for (const c of this.doc().clips) {
+      const s = this.sound.get(c.mediaId); if (!s) continue;
+      const sp = c.speed || 1;
+      for (const [a, b] of s.voice) {
+        const ta = c.start + (a - c.inPoint) / sp, tb = c.start + (b - c.inPoint) / sp;
+        if (tb > c.start && ta < c.start + c.length) parts.push([Math.max(ta, c.start), Math.min(tb, c.start + c.length)]);
+      }
+    }
+    parts.sort((x, y) => x[0] - y[0]);
+    const lines = this.doc().lyrics.filter((l) => l.text.trim());
+    if (!parts.length || !lines.length) return 0;
+    let starts: number[];
+    if (parts.length >= lines.length) {
+      // the line breaks go into the longest pauses between sung parts
+      const gaps = parts.slice(1).map((p, i) => ({ i: i + 1, g: p[0] - parts[i][1] }));
+      const cut = gaps.sort((a, b) => b.g - a.g).slice(0, lines.length - 1).map((x) => x.i).sort((a, b) => a - b);
+      starts = [parts[0][0], ...cut.map((i) => parts[i][0])];
+    } else {
+      // fewer sung parts than lines: long parts are shared by several lines, by length of text
+      const total = parts.reduce((s, p) => s + p[1] - p[0], 0);
+      const chars = lines.reduce((s, l) => s + l.text.length, 0) || 1;
+      starts = [];
+      let pi = 0, used = 0;
+      for (const l of lines) {
+        while (pi < parts.length - 1 && used >= parts[pi][1] - parts[pi][0] - 0.2) { pi++; used = 0; }
+        starts.push(parts[pi][0] + used);
+        used += ((l.text.length / chars) * total);
+      }
+    }
+    this.update((d) => {
+      let i = 0;
+      for (const l of d.lyrics) if (l.text.trim() && i < starts.length) { l.start = +starts[i++].toFixed(3); l.end = null; l.words = null; l.segStarts = null; }
+    });
+    return Math.min(lines.length, starts.length);
   }
   async relink(id: string) {
     const m = this.media(id);
@@ -249,8 +439,13 @@ export class Store {
       this.loadThumb(nm); this.peaks.delete(id); this.ensurePeaks(nm);
     } catch (e) { this.notify('Could not use that file: ' + (e instanceof Error ? e.message : e), 'error'); }
   }
-  removeMedia(id: string) {
-    const used = this.doc().clips.some((c) => c.mediaId === id);
+  async removeMedia(id: string) {
+    const n = this.doc().clips.filter((c) => c.mediaId === id).length;
+    const used = n > 0;
+    if (used) {
+      const m = this.media(id);
+      if (!(await this.dialogs.confirm('Remove ' + (m?.name ?? 'this file') + '?', `It is used in ${n} place${n > 1 ? 's' : ''} on the timeline. Those clips will be removed too.\nThe file on your computer is not touched.`, 'Remove file and clips'))) return;
+    }
     this.update((d) => {
       d.clips = d.clips.filter((c) => c.mediaId !== id);
       d.media = d.media.filter((m) => m.id !== id);
@@ -670,13 +865,15 @@ export class Store {
       if (kind === 'video') d.tracks.unshift(t); else d.tracks.push(t);
     });
   }
-  removeTrack(id: string) {
+  async removeTrack(id: string) {
     const d0 = this.doc();
     const t = d0.tracks.find((x) => x.id === id);
     if (!t) return;
-    if (d0.clips.some((c) => c.track === id)) { this.notify('Remove or move the clips on this track first.', 'error'); return; }
     if (d0.tracks.filter((x) => x.kind === t.kind).length <= 1) { this.notify('A project needs at least one ' + t.kind + ' track.', 'error'); return; }
-    this.update((d) => { d.tracks = d.tracks.filter((x) => x.id !== id); });
+    const n = d0.clips.filter((c) => c.track === id).length;
+    if (t.locked) { this.notify(t.name + ' is locked. Click its 🔒 to unlock it.'); return; }
+    if (n && !(await this.dialogs.confirm(`Delete ${t.name}?`, `It has ${n} clip${n > 1 ? 's' : ''} on it. They will be deleted too (Ctrl+Z brings them back).`, `Delete track and ${n} clip${n > 1 ? 's' : ''}`))) return;
+    this.update((d) => { d.tracks = d.tracks.filter((x) => x.id !== id); d.clips = d.clips.filter((c) => c.track !== id); });
   }
   setTrack(id: string, patch: Partial<Track>) { this.update((d) => { const t = d.tracks.find((x) => x.id === id); if (t) Object.assign(t, patch); }); }
 
@@ -708,10 +905,13 @@ export class Store {
     this.curTrack.set(id);
     return id;
   }
-  removeLyricTrack(id: string) {
+  async removeLyricTrack(id: string) {
     const d0 = this.doc();
     if (d0.lyricTracks.length <= 1) { this.notify('A project needs at least one lyric track.', 'error'); return; }
     const first = d0.lyricTracks.find((t) => t.id !== id)!.id;
+    const tr = d0.lyricTracks.find((t) => t.id === id);
+    const n = d0.lyrics.filter((l) => trackOf(d0, l).id === id).length;
+    if (!(await this.dialogs.confirm(`Remove ${tr?.name ?? 'this track'}?`, `Its look and motion are lost.${n ? ` Its ${n} line${n > 1 ? 's' : ''} move to ${d0.lyricTracks.find((t) => t.id === first)!.name}.` : ''}`, 'Remove track'))) return;
     this.update((d) => {
       d.lyricTracks = d.lyricTracks.filter((t) => t.id !== id);
       d.lyrics.forEach((l) => { if (l.track === id) l.track = first; });
@@ -724,7 +924,8 @@ export class Store {
   }
   setLyricTrack(lyricId: string, trackId: string) { this.updateLyric(lyricId, { track: trackId }); }
   /** Line 1 on track 1, line 2 on track 2 ... then back to track 1. */
-  spreadOverTracks() {
+  async spreadOverTracks() {
+    if (!(await this.dialogs.confirm('Spread lines over tracks?', 'Every lyric line is moved to a track in turn: line 1 on track 1, line 2 on track 2 and so on. Lines you placed on a track by hand move too.', 'Spread lines', false))) return;
     const n = this.doc().lyricTracks.length;
     if (n < 2) { this.notify('Add a second lyric track first.', 'error'); return; }
     this.update((d) => d.lyrics.forEach((l, i) => { l.track = d.lyricTracks[i % n].id; }));
@@ -769,6 +970,11 @@ export class Store {
   }
   /** Tap sync: give the next line without a start time the current time. */
   tapStart(t: number): string | null {
+    // snap to where singing starts, when it is just before or after the tap
+    if (this.settings.voiceShow() && this.snapOn()) {
+      const near = this.voiceStarts().filter((v) => v > t - 0.5 && v < t + 0.15);
+      if (near.length) t = near.reduce((b, v) => (Math.abs(v - t) < Math.abs(b - t) ? v : b));
+    }
     if (this.tapLine2()) {
       // first time the next line of the two-line row that is on screen
       const on = timed(this.doc().lyrics).filter((x) => x.start! <= t && t < this.lyricEnd(x)).pop();
@@ -982,4 +1188,34 @@ export class Store {
     try { await this.load(await Api.loadProject(p), p); } catch (e) { this.notify('Could not open the project: ' + (e instanceof Error ? e.message : e), 'error'); }
   }
   joinPath = join;
+}
+
+/** What is locked in a project, and what is on it, as text (to notice any change). */
+function lockedState(d: Project): { ids: string; content: string; names: Map<string, string> } {
+  const names = new Map<string, string>();
+  const vt = new Set(d.tracks.filter((t) => t.locked).map((t) => (names.set(t.id, t.name), t.id)));
+  const lt = new Set(d.lyricTracks.filter((t) => t.locked).map((t) => (names.set(t.id, t.name), t.id)));
+  if (d.textLocked) names.set('text', 'Text');
+  const parts: unknown[] = [];
+  for (const c of [...d.clips].sort((a, b) => a.id.localeCompare(b.id))) if (vt.has(c.track)) parts.push(['c', c]);
+  for (const l of [...d.lyrics].sort((a, b) => a.id.localeCompare(b.id))) if (lt.has(trackOf(d, l).id)) parts.push(['l', l]);
+  for (const t of d.lyricTracks) if (lt.has(t.id)) parts.push(['t', t]);
+  if (d.fxLocked) { names.set('fx', 'Effects'); parts.push(['fx', d.fx ?? []]); }
+  if (d.textLocked) for (const t of [...d.titles].sort((a, b) => a.id.localeCompare(b.id))) parts.push(['ti', t]);
+  return { ids: [...vt, ...lt, d.textLocked ? 'text' : '', d.fxLocked ? 'fx' : ''].join(','), content: JSON.stringify(parts), names };
+}
+/** The name of a locked track whose content this change would alter, or null. */
+export function lockBreak(a: Project, b: Project): string | null {
+  const x = lockedState(a), y = lockedState(b);
+  if (x.ids !== y.ids) return null; // locking or unlocking itself
+  if (x.content === y.content) return null;
+  // find which one changed, for the message
+  for (const [id, name] of x.names) {
+    const keep = (d: Project) => JSON.stringify([
+      d.clips.filter((c) => c.track === id), d.lyrics.filter((l) => trackOf(d, l).id === id), d.lyricTracks.find((t) => t.id === id),
+      id === 'text' ? d.titles : null, id === 'fx' ? d.fx : null,
+    ]);
+    if (keep(a) !== keep(b)) return name;
+  }
+  return 'A track';
 }

@@ -21,10 +21,11 @@ pub struct REffect {
     pub sepia: bool,
     pub vignette: bool,
     pub hue: f64, // degrees
+    pub off: bool, // grade switched off
 }
 impl Default for REffect {
     fn default() -> Self {
-        REffect { brightness: 0.0, contrast: 1.0, saturation: 1.0, blur: 0.0, grayscale: false, sepia: false, vignette: false, hue: 0.0 }
+        REffect { brightness: 0.0, contrast: 1.0, saturation: 1.0, blur: 0.0, grayscale: false, sepia: false, vignette: false, hue: 0.0, off: false }
     }
 }
 
@@ -75,6 +76,200 @@ pub struct RClip {
     pub anim_out: Option<RAnim>,
     pub anim_loop: Option<RAnim>,
     pub alpha: bool, // a picture with see-through parts (PNG): keep them see-through
+    pub crop: Option<RCrop>, // parts cut off each side (0..1)
+    pub rot: i32,            // 0, 90, 180, 270 (clockwise)
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub key: Option<RChroma>, // green screen
+    pub mask_png: String,     // shape mask drawn by the editor (white = shown), in picture space
+    pub blend: String,        // "" (normal) | screen | overlay | multiply | lighten | darken | add | softlight | difference
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct RCrop {
+    pub l: f64,
+    pub t: f64,
+    pub r: f64,
+    pub b: f64,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct RChroma {
+    pub color: String,
+    pub sim: f64,
+    pub blend: f64,
+}
+
+/// Crop, turn, flip and green screen: on the picture itself, before it is fitted to the frame.
+fn picture_filters(c: &RClip) -> Vec<String> {
+    let mut v = vec![];
+    if let Some(cr) = &c.crop {
+        let (l, t, r, b) = (cr.l.clamp(0.0, 0.45), cr.t.clamp(0.0, 0.45), cr.r.clamp(0.0, 0.45), cr.b.clamp(0.0, 0.45));
+        if l + t + r + b > 1e-4 {
+            v.push(format!("crop=trunc(iw*{}/2)*2:trunc(ih*{}/2)*2:iw*{}:ih*{}", n(1.0 - l - r), n(1.0 - t - b), n(l), n(t)));
+        }
+    }
+    if c.flip_h { v.push("hflip".into()); }
+    if c.flip_v { v.push("vflip".into()); }
+    match c.rot.rem_euclid(360) {
+        90 => v.push("transpose=1".into()),
+        180 => { v.push("hflip".into()); v.push("vflip".into()); }
+        270 => v.push("transpose=2".into()),
+        _ => {}
+    }
+    if let Some(k) = &c.key {
+        v.push(format!("format=rgba,colorkey=0x{}:{}:{}", k.color.trim_start_matches('#'), n(k.sim.clamp(0.01, 1.0)), n(k.blend.clamp(0.0, 1.0))));
+    }
+    v
+}
+
+/// Puts a clip ([v]) over [cur] with a blend mode, only where the clip is (its see-through parts and
+/// the time outside `en` leave [cur] as it is). Returns the lines and the new label.
+#[allow(clippy::too_many_arguments)]
+fn blend_over(cur: &str, v: &str, xy: &(String, String), en: &str, mode: &str, w: u32, h: u32, fps: u32, dur: f64, k: usize) -> (Vec<String>, String) {
+    let out = format!("bo{k}");
+    (
+        vec![
+            format!("color=c=black@0:s={w}x{h}:r={fps}:d={},format=rgba[bk{k}]", n(dur + 1.0)),
+            format!("[bk{k}][{v}]overlay=x='{}':y='{}':eof_action=pass:format=auto,format=rgba,split[bl1{k}][bl2{k}]", xy.0, xy.1),
+            format!("[bl2{k}]alphaextract[ba{k}]"),
+            format!("[bl1{k}]format=gbrp[br{k}]"),
+            format!("[{cur}]format=gbrp,split[bc1{k}][bc2{k}]"),
+            format!("[bc2{k}][br{k}]blend=all_mode={mode}[bm{k}]"),
+            format!("[bm{k}][ba{k}]alphamerge[bx{k}]"),
+            format!("[bc1{k}][bx{k}]overlay=enable='{en}':eof_action=pass,format=yuv420p[{out}]"),
+        ],
+        out,
+    )
+}
+
+/// One effect over [cur] inside `en`; returns the lines and the new label (none when it does nothing).
+#[allow(clippy::too_many_arguments)]
+fn fx_chain(f: &RFx, i: usize, cur: &str, en: &str, w: u32, h: u32, fps: u32, bp: f64, bph: f64, frames: Option<usize>, s0: f64) -> (Vec<String>, String) {
+    let k = f.strength.clamp(0.0, 1.0);
+    let out = format!("fx{i}");
+    let beat = |sharp: u32| if bp > 0.01 { format!("pow(cos(PI*mod((T-{})/{},1)),{})", n(bph), n(bp), sharp) } else { "0".into() };
+    // the effect works on a copy of the stretch, then is laid over [cur]
+    let branch = |filters: String| -> (Vec<String>, String) {
+        (
+            vec![
+                format!("[{cur}]split[fa{i}][fb{i}]"),
+                format!("[fb{i}]trim=start={}:end={},{filters}[fe{i}]", n(f.start), n(f.end + 0.1)),
+                format!("[fa{i}][fe{i}]overlay=eof_action=pass:enable='{en}',format=yuv420p[{out}]"),
+            ],
+            out.clone(),
+        )
+    };
+    let direct = |filters: String| -> (Vec<String>, String) { (vec![format!("[{cur}]{filters}[{out}]")], out.clone()) };
+    match f.kind.as_str() {
+        "adjust" => {
+            let e = f.effect.clone().unwrap_or_default();
+            let mut ch = effect_chain(&e);
+            if e.vignette && !e.off { ch += ",vignette=angle=PI/4"; }
+            if ch.is_empty() { return (vec![], cur.to_string()); }
+            branch(ch.trim_start_matches(',').to_string())
+        }
+        "bw" => branch(format!("hue=s={}", n(1.0 - k))),
+        "cycle" => branch(format!("hue=h='t*{}'", n(60.0 * k))),
+        "vignette" => branch(format!("vignette=angle={}", n(0.25 + 0.5 * k))),
+        "dreamy" => (
+            vec![
+                format!("[{cur}]split[fa{i}][fb{i}]"),
+                format!("[fb{i}]trim=start={}:end={},split[fc{i}][fd{i}]", n(f.start), n(f.end + 0.1)),
+                format!("[fd{i}]gblur=sigma={}[fg{i}]", n(w as f64 / 90.0)),
+                format!("[fc{i}][fg{i}]blend=all_mode=screen:all_opacity={}[fe{i}]", n(0.6 * k)),
+                format!("[fa{i}][fe{i}]overlay=eof_action=pass:enable='{en}',format=yuv420p[{out}]"),
+            ],
+            out.clone(),
+        ),
+        "shake" => {
+            let a = 0.02 * k;
+            let (sw, sh) = (((w as f64 * 1.06) / 2.0).round() as u32 * 2, ((h as f64 * 1.06) / 2.0).round() as u32 * 2);
+            branch(format!("scale={sw}:{sh},crop={w}:{h}:x='(iw-ow)/2-{}*sin(t*37)':y='(ih-oh)/2-{}*cos(t*29)'", n(w as f64 * a), n(h as f64 * a)))
+        }
+        "pulse" => {
+            let z = format!("1+{}*{}", n(0.07 * k), beat(8).replace('T', "it"));
+            // zoompan numbers its frames from 0: put them back at the effect's start
+            branch(format!("zoompan=z='{z}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={w}x{h}:fps={fps},setpts=PTS-STARTPTS+{}/TB", n(s0)))
+        }
+        "flash" => {
+            if bp <= 0.01 { return (vec![], cur.to_string()); }
+            direct(format!("drawbox=x=0:y=0:w=iw:h=ih:color=white@{}:t=fill:enable='({en})*lt(mod(t-{},{}),0.06)'", n(0.6 * k), n(bph), n(bp)))
+        }
+        "bright" => branch(format!("eq=brightness='{}*{}':eval=frame", n(0.2 * k), beat(8).replace('T', "t"))),
+        "glitch" => {
+            let (sw, sh) = (((w as f64 * 1.08) / 2.0).round() as u32 * 2, ((h as f64 * 1.08) / 2.0).round() as u32 * 2);
+            let gate = format!("lt(mod(t*7.3,1),{})", n(0.15 * (0.4 + k)));
+            (
+                vec![
+                    format!("[{cur}]split[fa{i}][fb{i}]"),
+                    format!("[fb{i}]trim=start={}:end={},scale={sw}:{sh},crop={w}:{h}:x='(iw-ow)/2-{}*sin(floor(t*24)*12.9898)':y=(ih-oh)/2,rgbashift=rh=-{}:bh={}[fe{i}]", n(f.start), n(f.end + 0.1), n(w as f64 * 0.04), ((w as f64) * 0.012).round().max(1.0), ((w as f64) * 0.012).round().max(1.0)),
+                    format!("[fa{i}][fe{i}]overlay=eof_action=pass:enable='({en})*{gate}',format=yuv420p[{out}]"),
+                ],
+                out.clone(),
+            )
+        }
+        "rgb" => { let o = ((w as f64) * 0.006 * k).round().max(1.0); branch(format!("rgbashift=rh=-{o}:bh={o}")) }
+        "vhs" => {
+            let o = ((w as f64) * 0.004).round().max(1.0);
+            branch(format!("eq=saturation={}:contrast=1.05,rgbashift=rh={o},noise=alls={}:allf=t,drawgrid=w=iw:h=4:t=1:c=black@{}", n(1.0 - 0.35 * k), n(12.0 * k), n(0.22 * k)))
+        }
+        "grain" => branch(format!("noise=alls={}:allf=t", n(18.0 * k))),
+        "oldfilm" => {
+            let m = |a: f64, b: f64| n(a * (1.0 - 0.8 * k) + b * 0.8 * k);
+            branch(format!(
+                "colorchannelmixer=rr={}:rg={}:rb={}:gr={}:gg={}:gb={}:br={}:bg={}:bb={},eq=brightness='{}*sin(t*40)':eval=frame,noise=alls={}:allf=t,vignette=angle={}",
+                m(1.0, 0.393), m(0.0, 0.769), m(0.0, 0.189), m(0.0, 0.349), m(1.0, 0.686), m(0.0, 0.168), m(0.0, 0.272), m(0.0, 0.534), m(1.0, 0.131),
+                n(0.04 * k), n(15.0 * k), n(0.2 + 0.3 * k)
+            ))
+        }
+        "pixel" => {
+            let nb = ((w as f64) / (6.0 + 30.0 * k)).round().max(8.0) as u32;
+            branch(format!("scale={nb}:-2:flags=neighbor,scale={w}:{h}:flags=neighbor"))
+        }
+        "mirror" => (
+            vec![
+                format!("[{cur}]split[fa{i}][fb{i}]"),
+                format!("[fb{i}]trim=start={}:end={},split[fc{i}][fd{i}]", n(f.start), n(f.end + 0.1)),
+                format!("[fd{i}]crop=iw/2:ih:0:0,hflip[fm{i}]"),
+                format!("[fc{i}][fm{i}]overlay=x=W/2[fe{i}]"),
+                format!("[fa{i}][fe{i}]overlay=eof_action=pass:enable='{en}',format=yuv420p[{out}]"),
+            ],
+            out.clone(),
+        ),
+        "letterbox" => {
+            let b = ((h as f64) * 0.12 * (0.5 + 0.5 * k)).round();
+            direct(format!("drawbox=x=0:y=0:w=iw:h={b}:color=black:t=fill:enable='{en}',drawbox=x=0:y=ih-{b}:w=iw:h={b}:color=black:t=fill:enable='{en}'"))
+        }
+        _ => match frames {
+            // particles and light leaks: the editor's 4-second loop, repeated over the stretch
+            Some(fi) => (
+                vec![
+                    format!("[{fi}:v]scale={w}:{h},format=rgba,fps={fps},setpts=PTS-STARTPTS+{}/TB[fp{i}]", n(s0)),
+                    format!("[{cur}][fp{i}]overlay=eof_action=pass:enable='{en}',format=yuv420p[{out}]"),
+                ],
+                out.clone(),
+            ),
+            None => (vec![], cur.to_string()),
+        },
+    }
+}
+
+/// Canvas-style blend mode name to FFmpeg's.
+fn blend_mode(m: &str) -> Option<&'static str> {
+    Some(match m {
+        "screen" => "screen",
+        "overlay" => "overlay",
+        "multiply" => "multiply",
+        "lighten" => "lighten",
+        "darken" => "darken",
+        "add" => "addition",
+        "softlight" => "softlight",
+        "difference" => "difference",
+        _ => return None,
+    })
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -115,6 +310,7 @@ impl Default for RClip {
             speed: 1.0, zoom: 1.0, pan_x: 0.5, pan_y: 0.5, darkness: 0.0,
             pip: false, box_x: 0.5, box_y: 0.5, box_w: 0.4, vol_pts: vec![], src_dur: 0.0,
             keys: vec![], anim_in: None, anim_out: None, anim_loop: None, alpha: false,
+            crop: None, rot: 0, flip_h: false, flip_v: false, key: None, mask_png: String::new(), blend: String::new(),
         }
     }
 }
@@ -166,6 +362,21 @@ pub struct RenderRequest {
     pub clips: Vec<RClip>,
     pub overlays: Vec<ROverlay>,
     pub visualizer: Option<RVis>,
+    pub fx: Vec<RFx>,
+    pub beat_period: f64, // seconds between beats (0 = none)
+    pub beat_phase: f64,  // time of one beat
+}
+
+/// An effect over all the video for a stretch of time (src/app/core/effects.ts).
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RFx {
+    pub kind: String,
+    pub start: f64,
+    pub end: f64,
+    pub strength: f64,
+    pub effect: Option<REffect>, // adjustment layer
+    pub frames: String,          // particles / light leaks: ffconcat of a 4-second loop
 }
 
 /// Bars or a wave that move with the music.
@@ -190,7 +401,7 @@ impl Default for RenderRequest {
     fn default() -> Self {
         RenderRequest {
             id: String::new(), name: String::new(), output: String::new(), width: 1920, height: 1080, fps: 30, start: 0.0, end: 0.0,
-            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None,
+            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None, fx: vec![], beat_period: 0.0, beat_phase: 0.0,
         }
     }
 }
@@ -314,6 +525,9 @@ fn atempo_chain(speed: f64) -> String {
 
 fn effect_chain(e: &REffect) -> String {
     let mut s = String::new();
+    if e.off {
+        return s;
+    }
     if e.brightness.abs() > 1e-3 || (e.contrast - 1.0).abs() > 1e-3 || (e.saturation - 1.0).abs() > 1e-3 {
         s += &format!(",eq=brightness={}:contrast={}:saturation={}", n(e.brightness.clamp(-1.0, 1.0)), n(e.contrast.clamp(0.0, 3.0)), n(e.saturation.clamp(0.0, 3.0)));
     }
@@ -828,6 +1042,11 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         } else {
             norm_chain(w, h, fps, c, &format!("n{k}"))
         };
+        // picture tools before the fit; a mask cuts the chain here (see below)
+        let mut pfl = picture_filters(c);
+        let masked = !c.mask_png.is_empty();
+        if masked { pfl.push("format=rgba".into()); }
+        let norm = if masked { pfl.join(",") } else { pfl.iter().cloned().chain(std::iter::once(norm)).collect::<Vec<_>>().join(",") };
         let sp = speed_of(c);
         let mut tempo = if (sp - 1.0).abs() > 1e-4 { format!(",setpts=(PTS-STARTPTS)/{}", n(sp)) } else { String::new() };
         let mut chain;
@@ -877,6 +1096,19 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                 chain = format!("{joined}concat=n={}:v=1:a=0{tempo},{norm}", labels.len());
             }
         }
+        if masked {
+            // the editor's mask picture (white = shown) is stretched over the picture and becomes its see-through
+            let mi = add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(c.length + ext + 0.5)], &c.mask_png);
+            g.push(format!("{chain}[pk{k}]"));
+            g.push(format!("[{mi}:v]format=gray[mk0{k}];[mk0{k}][pk{k}]scale2ref[mk{k}][pq{k}];[pq{k}][mk{k}]alphamerge[pm{k}]"));
+            let nm = if c.pip {
+                let bw = (((w as f64) * c.box_w.clamp(0.05, 1.5)) / 2.0).round().max(4.0) as u32 * 2;
+                format!("fps={fps},scale={bw}:-2,setsar=1")
+            } else {
+                norm_chain(w, h, fps, &RClip { alpha: true, ..c.clone() }, &format!("n{k}"))
+            };
+            chain = format!("[pm{k}]{nm}");
+        }
         chain += &effect_chain(&c.effect);
         if c.darkness > 0.005 {
             chain += &format!(",drawbox=x=0:y=0:w=iw:h=ih:color=black@{}:t=fill", n(c.darkness.clamp(0.0, 0.9)));
@@ -911,6 +1143,12 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
                 let tv = format!("(t-{})", n(c.start));
                 let (_, mx, my, _) = motion_exprs(c, &tv, c.length);
                 xy = (format!("{}+{mx}*{w}", xy.0), format!("{}+{my}*{h}", xy.1));
+            }
+            if let Some(mode) = blend_mode(&c.blend) {
+                let (lines, nx) = blend_over(&cur, &format!("v{k}"), &xy, &win(c.start, c.start + c.length), mode, w, h, fps, dur, k);
+                g.extend(lines);
+                cur = nx;
+                continue;
             }
             let next = format!("b{k}");
             g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='{}':eof_action=pass[{next}]", xy.0, xy.1, win(c.start, c.start + c.length)));
@@ -956,6 +1194,25 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             g.push(format!("[{cur}][v{k}]overlay=x='{}':y='{}':enable='{}':eof_action=pass[{next}]", xy0.0, xy0.1, win(c.start + hd, c.start + c.length)));
             cur = next;
         }
+    }
+
+    // ---- effects layer: over all the video, under the text ----
+    for (i, f) in req.fx.iter().enumerate() {
+        if f.end <= f.start + 0.01 || req.still && !(f.start <= 0.0 && f.end > 0.0) {
+            continue;
+        }
+        let en = win(f.start, f.end);
+        let fidx = if !f.frames.is_empty() {
+            Some(add_input(&mut pre, &mut count, &["-stream_loop".into(), "-1".into(), "-f".into(), "concat".into(), "-safe".into(), "0".into()], &f.frames))
+        } else {
+            None
+        };
+        let (lines, out) = fx_chain(f, i, &cur, &en, w, h, fps, req.beat_period, req.beat_phase, fidx, gs(f.start));
+        if lines.is_empty() {
+            continue;
+        }
+        g.extend(lines);
+        cur = out;
     }
 
     // ---- music visualizer (made from the final sound below), under the text ----
@@ -1366,6 +1623,82 @@ mod tests {
         assert!(frames.len() > 240, "frames {}", frames.len());
         for (i, y) in frames.iter().enumerate().take(frames.len() - 1) {
             assert!(*y > 45.0, "frame {i} ({:.2} s) is black: {y}", i as f64 / 30.0);
+        }
+    }
+
+    #[test]
+    fn real_render_crop_flip_green_screen_mask_blend() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        // background: blue. clip: green screen with a red square in the middle
+        ff(&["-f", "lavfi", "-i", "color=c=blue:size=320x180", "-frames:v", "1", &p("bg.png")]);
+        ff(&["-f", "lavfi", "-i", "color=c=0x00ff00:size=320x180,drawbox=x=130:y=60:w=60:h=60:color=red:t=fill", "-frames:v", "1", &p("gs.png")]);
+        // mask: white circle on black, keeps only the middle
+        ff(&["-f", "lavfi", "-i", "color=c=black:size=160x90,format=gray,geq=lum='if(lt(hypot(X-80,Y-45),30),255,0)'", "-frames:v", "1", &p("mask.png")]);
+        let px = |f: &str, x: u32, y: u32| -> Vec<u8> {
+            std::process::Command::new(ffmpeg::ffmpeg()).args(["-v", "error", "-i", f, "-vf", &format!("crop=1:1:{x}:{y}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout
+        };
+        let bg = clip("image", &p("bg.png"), 0, 0.0, 1.0);
+        // green screen: the green goes, the red square stays over blue
+        let mut gs = clip("image", &p("gs.png"), 1, 0.0, 1.0);
+        gs.alpha = true;
+        gs.key = Some(RChroma { color: "#00ff00".into(), sim: 0.3, blend: 0.05 });
+        let req = RenderRequest { id: "gs".into(), output: p("gs.png.out.png"), width: 320, height: 180, fps: 25, start: 0.5, still: true, clips: vec![bg.clone(), gs.clone()], ..Default::default() };
+        run(&req, &d).unwrap();
+        let (a, b) = (px(&p("gs.png.out.png"), 10, 10), px(&p("gs.png.out.png"), 160, 90));
+        assert!(a[2] > 180 && a[1] < 80, "keyed corner is blue: {a:?}");
+        assert!(b[0] > 180 && b[1] < 80, "square stays red: {b:?}");
+        // mask: without the key, only the circle in the middle shows (green outside it is gone)
+        let mut mk = clip("image", &p("gs.png"), 1, 0.0, 1.0);
+        mk.alpha = true;
+        mk.mask_png = p("mask.png");
+        let req = RenderRequest { id: "mk".into(), output: p("mk.out.png"), width: 320, height: 180, fps: 25, start: 0.5, still: true, clips: vec![bg.clone(), mk], ..Default::default() };
+        run(&req, &d).unwrap();
+        let (a, b) = (px(&p("mk.out.png"), 20, 20), px(&p("mk.out.png"), 160, 90));
+        assert!(a[2] > 180, "outside the mask is blue: {a:?}");
+        assert!(b[0] > 180, "inside the mask is the red square: {b:?}");
+        // crop the left half off + flip: the red square moves; screen blend over blue makes the red pinkish
+        let mut cr = clip("image", &p("gs.png"), 1, 0.0, 1.0);
+        cr.crop = Some(RCrop { l: 0.5, t: 0.0, r: 0.0, b: 0.0 });
+        cr.flip_h = true;
+        cr.fit = "contain".into();
+        cr.blend = "screen".into();
+        let req = RenderRequest { id: "cr".into(), output: p("cr.out.png"), width: 320, height: 180, fps: 25, start: 0.5, still: true, clips: vec![bg, cr], ..Default::default() };
+        run(&req, &d).unwrap();
+        let mid = px(&p("cr.out.png"), 160, 90);
+        assert!(mid[1] > 200 && mid[2] > 200, "screen of green over blue is cyan in the middle: {mid:?}");
+    }
+
+    #[test]
+    fn real_render_every_effect() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-fx-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("a.mp4")]);
+        // a 2-frame particle loop
+        ff(&["-f", "lavfi", "-i", "color=c=white@0.0:size=160x90,format=rgba,drawbox=x=40:y=20:w=8:h=8:color=white:t=fill", "-frames:v", "1", &p("p0.png")]);
+        std::fs::write(p("loop.ffconcat"), format!("ffconcat version 1.0\nfile '{0}'\nduration 0.5\nfile '{0}'\nduration 0.5\n", p("p0.png").replace('\\', "/"))).unwrap();
+        let kinds = ["adjust", "bw", "cycle", "vignette", "dreamy", "shake", "pulse", "flash", "bright", "glitch", "rgb", "vhs", "grain", "oldfilm", "pixel", "mirror", "letterbox", "snow"];
+        for k in kinds {
+            let mut c = clip("video", &p("a.mp4"), 0, 0.0, 3.0);
+            c.src_dur = 3.0;
+            let f = RFx {
+                kind: k.into(), start: 0.5, end: 2.5, strength: 0.7,
+                effect: if k == "adjust" { Some(REffect { saturation: 0.3, contrast: 1.3, vignette: true, ..Default::default() }) } else { None },
+                frames: if k == "snow" { p("loop.ffconcat") } else { String::new() },
+            };
+            let req = RenderRequest { id: k.into(), output: p(&format!("{k}.mp4")), width: 320, height: 180, fps: 25, end: 3.0, clips: vec![c], fx: vec![f], beat_period: 0.5, beat_phase: 0.0, ..Default::default() };
+            run(&req, &d).unwrap_or_else(|e| panic!("{k}: {e}"));
+            let j = probe_json(&p(&format!("{k}.mp4")));
+            let dur: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();
+            assert!((dur - 3.0).abs() < 0.2, "{k}: duration {dur}");
         }
     }
 

@@ -1,4 +1,5 @@
 import { hasTamil, tanglish } from '../core/tanglish';
+import { Dialogs } from '../ui/dialog';
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine } from '../core/engine';
@@ -6,7 +7,7 @@ import { Api } from '../core/tauri';
 import { Exporter } from '../core/exporter';
 import { lyricsFromSync, lyricsFromTagText, makeLyrics, parseLrc, parseSrt, splitLines, timed } from '../core/lyrics';
 import { readId3Lyrics } from '../core/id3';
-import { Lyric, trackOf } from '../core/models';
+import { Lyric, trackOf, lineStyle } from '../core/models';
 import { ENTER_ANIMS } from '../ui/style-editor';
 import { wordsOf } from '../core/overlay';
 import { Icon } from '../ui/icons';
@@ -51,6 +52,12 @@ const parseT = (v: string): number | null => {
       <button class="sm danger" (click)="store.clearLyricTimes()">Clear times</button>
     </div>
     <p class="mute small">Play the song. Press <kbd>Enter</kbd> when a line starts and <kbd>E</kbd> when it ends. If you skip the end, the line ends when the next one starts. For Karaoke, press <kbd>W</kbd> as each word is sung. You can also drag lines on the timeline.</p>
+
+    <div class="sec">Place lines on the singing</div>
+    <div class="row wrap">
+      <button class="sm" (click)="autoPlace()" title="Puts your lines, in order, where someone starts singing in the song. Fix the few it gets wrong by hand">🎤 Auto-place lines</button>
+    </div>
+    <p class="mute small">Uses the singing found in your song (yellow shading on the music). Press ] or [ to jump to where singing starts. No AI: it works best when the singer is in the centre of a stereo song.</p>
 
     <div class="sec">English letters (Tanglish)</div>
     <div class="row wrap">
@@ -265,7 +272,17 @@ export class LyricsPanel {
     if (!r) this.store.notify('No line is on screen yet.');
     else if (r.done) this.store.notify('All words of this line are timed. Use W× on the row to redo.');
   }
-  tanglishAll(all: boolean) {
+  dialogs = inject(Dialogs);
+  async autoPlace() {
+    if (!this.store.voiceStarts().length) { this.store.notify('No singing found yet. Add the song (music clip) first; it takes a few seconds.'); return; }
+    const n = this.store.doc().lyrics.filter((l) => l.text.trim()).length;
+    if (!n) { this.store.notify('Paste the lyrics first.'); return; }
+    if (this.store.doc().lyrics.some((l) => l.start != null) && !(await this.dialogs.confirm('Auto-place all lines?', `All ${n} lines get new start times on the singing; times you set by hand and word taps are replaced. Ctrl+Z undoes it.`, 'Place lines', false))) return;
+    const k = this.store.autoPlaceLines();
+    this.store.notify(k ? `Placed ${k} lines. Play it through and fix any that are off.` : 'Could not place the lines.');
+  }
+  async tanglishAll(all: boolean) {
+    if (all && this.store.doc().lyrics.some((l) => l.sub.trim()) && !(await this.dialogs.confirm('Write all Tanglish lines again?', 'Every Tamil line gets a new Tanglish second line. Second lines you wrote or corrected by hand are replaced.', 'Replace all'))) return;
     let n = 0;
     this.store.update((d) => {
       for (const l of d.lyrics) {
@@ -293,7 +310,7 @@ export class LyricsPanel {
     return { n: wordsOf(l.text).length, done: l.words.filter((w) => w != null).length };
   }
   enters = ENTER_ANIMS;
-  styleOf(l: Lyric) { return trackOf(this.store.doc(), l).style; }
+  styleOf(l: Lyric) { return lineStyle(this.store.doc(), l); }
   trackId(l: Lyric) { return trackOf(this.store.doc(), l).id; }
   countOn(id: string) { const n = this.store.doc().lyrics.filter((l) => this.trackId(l) === id).length; return n ? n : ''; }
   renaming = signal('');

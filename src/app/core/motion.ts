@@ -13,7 +13,7 @@ export interface Key {
 }
 export interface PicAnim { kind: string; dur: number }
 /** Anything that can move: clips and titles carry these optional fields. */
-export interface Movable { keys?: Key[] | null; animIn?: PicAnim | null; animOut?: PicAnim | null; animLoop?: PicAnim | null }
+export interface Movable { keys?: Key[] | null; animIn?: PicAnim | null; animOut?: PicAnim | null; animLoop?: PicAnim | null; motionOff?: boolean }
 export interface Motion { s: number; x: number; y: number; r: number; a: number } // x, y: part of the frame; r: radians
 
 export const NO_MOTION: Motion = { s: 1, x: 0, y: 0, r: 0, a: 1 };
@@ -54,7 +54,7 @@ const cl = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const smooth = (u: number) => { u = cl(u); return u * u * (3 - 2 * u); };
 
 export function hasMotion(m: Movable | null | undefined): boolean {
-  return !!m && (!!m.keys?.length || !!m.animIn || !!m.animOut || !!m.animLoop);
+  return !!m && !m.motionOff && (!!m.keys?.length || !!m.animIn || !!m.animOut || !!m.animLoop);
 }
 
 /** keyframe values at tau (smooth in and out between keys) */

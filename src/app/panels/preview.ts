@@ -1,3 +1,4 @@
+import { ASPECTS, Aspect } from '../core/models';
 import { AfterViewInit, Component, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { Store } from '../core/store';
 import { Engine, Hit } from '../core/engine';
@@ -32,8 +33,9 @@ type Drag =
     }
     <button type="button" class="sm fs" (click)="store.fullView.set(true)" title="See the video on the whole screen, exactly as it will export (F). Esc to come back"><ve-icon name="full" [size]="14" /> Full screen</button>
     <div class="seg" role="group" aria-label="Project shape">
-      <button type="button" [class.on]="store.doc().aspect === '16:9'" [disabled]="store.activeShort() != null" (click)="setAspect('16:9')" title="Wide 16:9 (YouTube, TV)">16:9</button>
-      <button type="button" [class.on]="store.doc().aspect === '9:16'" [disabled]="store.activeShort() != null" (click)="setAspect('9:16')" title="Tall 9:16 (Shorts, Reels, Status)">9:16</button>
+      @for (a of aspects; track a.v) {
+        <button type="button" [class.on]="store.doc().aspect === a.v" [disabled]="store.activeShort() != null" (click)="setAspect(a.v)" [title]="a.t">{{ a.l }}</button>
+      }
     </div>
   </div>
   <div class="stage" #stage>
@@ -118,7 +120,7 @@ export class Preview implements AfterViewInit {
   vol = signal(100);
   drag = signal<Drag | null>(null);
   /** text can be stretched wider / taller with the side handles */
-  stretchable = computed(() => { this.store.doc(); this.store.selection(); return this.tf.get()?.sx != null; });
+  stretchable = computed(() => { this.store.doc(); this.store.selection(); return this.tf.movable() && this.tf.get()?.sx != null; });
   stretchDown(e: PointerEvent, axis: 'x' | 'y') {
     e.stopPropagation(); e.preventDefault();
     const h = this.selHit(), pl = this.tf.get();
@@ -185,7 +187,8 @@ export class Preview implements AfterViewInit {
     } catch { /* not allowed here: the player still fills the window */ }
   });
   private fsExit = document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && this.store.fullView()) this.store.fullView.set(false); });
-  setAspect(v: '16:9' | '9:16') { this.store.update((d) => { d.aspect = v; }); }
+  aspects = ASPECTS;
+  setAspect(v: Aspect) { this.store.update((d) => { d.aspect = v; }); }
   setVol(v: number) { this.vol.set(v); this.engine.master = v / 100; }
 
   private selHit(): Hit | null {
@@ -222,6 +225,8 @@ export class Preview implements AfterViewInit {
     }
     this.store.selection.set({ type: h.type, id: h.id });
     this.store.clearMulti();
+    const lk = this.store.lockedName(h.type, h.id);
+    if (lk) { this.store.notify(`${lk} is locked. Click its 🔒 to unlock it.`); return; }
     this.cv().nativeElement.setPointerCapture(e.pointerId);
     this.store.beginGesture();
     const pl = this.tf.get();
@@ -231,6 +236,7 @@ export class Preview implements AfterViewInit {
     if (c) this.drag.set({ mode: 'move', px0: p.px, py0: p.py, x0: 0, y0: 0, pan: { x0: c.panX, y0: c.panY, id: c.id } });
   }
   sizeDown(e: PointerEvent) {
+    if (!this.tf.movable() && this.store.selection() && this.store.lockedName(this.store.selection()!.type, this.store.selection()!.id)) { e.stopPropagation(); this.store.notify('This is on a locked track.'); return; }
     e.stopPropagation(); e.preventDefault();
     const h = this.selHit();
     if (!h) return;

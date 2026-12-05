@@ -1,3 +1,4 @@
+import { DialogHost, Dialogs } from './ui/dialog';
 import { Component, HostListener, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { Store } from './core/store';
 import { Engine } from './core/engine';
@@ -10,18 +11,18 @@ import { Preview } from './panels/preview';
 import { Timeline } from './panels/timeline';
 import { Inspector } from './panels/inspector';
 import { ExportPanel } from './panels/export-panel';
-import { FilterGallery, StickerGallery, TextGallery, TransitionGallery } from './panels/galleries';
+import { FilterGallery, StickerGallery, TextGallery, TransitionGallery, FxGallery } from './panels/galleries';
 import { Icon } from './ui/icons';
 import { Tooltip } from './ui/tooltip';
 import { SettingsDialog } from './panels/settings-dialog';
 import { Settings, keyName } from './core/settings';
 import { Transform } from './core/transform';
 
-type LeftTab = 'media' | 'text' | 'stickers' | 'lyrics' | 'filters' | 'transitions' | 'shorts';
+type LeftTab = 'media' | 'text' | 'stickers' | 'lyrics' | 'filters' | 'transitions' | 'effects' | 'shorts';
 
 @Component({
   selector: 'app-root',
-  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, Icon, Tooltip, SettingsDialog],
+  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, FxGallery, Icon, Tooltip, SettingsDialog, DialogHost],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -29,6 +30,7 @@ export class App implements OnInit {
   store = inject(Store);
   engine = inject(Engine);
   exporter = inject(Exporter);
+  dialogs = inject(Dialogs);
   leftTab = signal<LeftTab>('media');
   private toolReq = effect(() => {
     const t = this.store.openTool();
@@ -46,7 +48,7 @@ export class App implements OnInit {
     { id: 'media', label: 'Media', icon: 'media', key: '1' }, { id: 'lyrics', label: 'Lyrics', icon: 'lyrics', key: '2' },
     { id: 'text', label: 'Text', icon: 'text', key: '3' }, { id: 'stickers', label: 'Stickers', icon: 'sticker', key: '4' },
     { id: 'filters', label: 'Filters', icon: 'filter', key: '5' }, { id: 'transitions', label: 'Transitions', icon: 'transition', key: '6' },
-    { id: 'shorts', label: 'Shorts', icon: 'shorts', key: '7' },
+    { id: 'shorts', label: 'Shorts', icon: 'shorts', key: '7' }, { id: 'effects', label: 'Effects', icon: 'sparkle', key: '8' },
   ];
   renderingNow = computed(() => this.exporter.working());
   progress = computed(() => { const j = this.exporter.jobs().find((x) => x.status === 'running'); return j ? Math.round(j.progress) + '%' : ''; });
@@ -67,8 +69,26 @@ export class App implements OnInit {
     const items = await this.store.importPaths(paths);
     for (const m of items) this.store.addToTimeline(m.id);
   }
+  /** Before replacing the project: Save / Don't save / Cancel when there is unsaved work. */
+  private async leaveProject(what: string): Promise<boolean> {
+    const d = this.store.doc();
+    const empty = !d.clips.length && !d.lyrics.length && !d.titles.length && !d.media.length;
+    if (!this.store.dirty()) {
+      if (empty || what !== 'new') return true;
+      return this.dialogs.confirm('Start a new project?', `"${d.name}" is saved. It closes and an empty project opens.`, 'New project', false);
+    }
+    const r = await this.dialogs.ask({
+      title: `Save changes to "${d.name}"?`,
+      text: `You have changes that are not saved. If you don't save, they are lost when you ${what === 'close' ? 'close V Edit' : what === 'new' ? 'start a new project' : 'open another project'}.`,
+      safe: 'save',
+      buttons: [{ id: 'cancel', label: 'Cancel', kind: 'plain' }, { id: 'discard', label: "Don't save", kind: 'danger' }, { id: 'save', label: 'Save', kind: 'primary' }],
+    });
+    if (r === 'cancel') return false;
+    if (r === 'save') return await this.store.save();
+    return true;
+  }
   async openPath(p: string) {
-    if (this.store.dirty() && !(await Api.ask('Discard unsaved changes and open another project?', 'Discard', 'Cancel'))) return;
+    if (!(await this.leaveProject('open'))) return;
     try { await this.store.load(await Api.loadProject(p), p); } catch (e) { this.store.notify('Could not open the project: ' + (e instanceof Error ? e.message : e), 'error'); }
   }
 
@@ -85,11 +105,11 @@ export class App implements OnInit {
   /* ------------------------------ file menu ------------------------------ */
   rename(v: string) { this.store.update((d) => { d.name = v.trim() || 'Untitled'; }); }
   async newProject() {
-    if (this.store.dirty() && !(await Api.ask('Discard unsaved changes and start a new project?', 'Discard', 'Cancel'))) return;
+    if (!(await this.leaveProject('new'))) return;
     this.store.newProject();
   }
   async open() {
-    if (this.store.dirty() && !(await Api.ask('Discard unsaved changes and open another project?', 'Discard', 'Cancel'))) return;
+    if (!(await this.leaveProject('open'))) return;
     await this.store.open();
   }
   async importMedia() {
@@ -97,11 +117,8 @@ export class App implements OnInit {
     if (p.length) { await this.store.importPaths(p); this.leftTab.set('media'); }
   }
   async confirmClose(): Promise<boolean> {
-    if (this.exporter.working() && !(await Api.ask('A video is still rendering. Quit and cancel it?', 'Quit', 'Keep working'))) return false;
-    if (this.store.dirty()) {
-      const save = await Api.ask('Save changes to "' + this.store.doc().name + '" before closing?', 'Save', "Don't save");
-      if (save && !(await this.store.save())) return false;
-    }
+    if (this.exporter.working() && !(await this.dialogs.confirm('Quit V Edit?', 'A video is still rendering. Quitting cancels it.', 'Quit and cancel render'))) return false;
+    if (!(await this.leaveProject('close'))) return false;
     await Api.sessionEnd(false);
     return true;
   }
@@ -138,7 +155,7 @@ export class App implements OnInit {
       else { this.store.selection.set(null); this.store.clearMulti(); }
       return;
     }
-    if (!ctrl && !e.altKey && /^Digit[1-7]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
+    if (!ctrl && !e.altKey && /^Digit[1-8]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
     // arrow keys move the selected text, logo or picture on the player
     if (/^Arrow(Left|Right|Up|Down)$/.test(e.code) && !ctrl && this.tf.movable() && !this.store.fullView()) {
       e.preventDefault();
@@ -158,6 +175,12 @@ export class App implements OnInit {
       case 'fwd5': this.engine.seek(this.store.time() + 5); break;
       case 'home': this.engine.seek(0); break;
       case 'full': this.store.fullView.update((v) => !v); break;
+      case 'nextVoice': case 'prevVoice': {
+        const t = this.store.voiceStartFrom(this.store.time(), act === 'nextVoice' ? 1 : -1);
+        if (t == null) this.store.notify(this.store.voiceStarts().length ? 'No more singing that way.' : 'Add a song first: singing is found in music clips.');
+        else this.engine.seek(t);
+        break;
+      }
       case 'end': this.engine.seek(this.store.duration()); break;
       case 'split': if (!this.store.splitAtPlayhead()) this.store.notify('Move the playhead over a clip first.'); break;
       case 'loop': { const c = this.store.selectedClip(); if (c && this.store.media(c.mediaId)?.kind !== 'image') this.store.setLoop(c.id, !c.loop); break; }

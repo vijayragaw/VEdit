@@ -1,3 +1,5 @@
+import { Fx } from './effects';
+import { Blend, PicTools } from './cutout';
 import { Movable } from './motion';
 export type Kind = 'video' | 'audio' | 'image';
 
@@ -26,6 +28,7 @@ export interface Effect {
   sepia: boolean;
   vignette: boolean;
   hue: number; // -180..180 degrees
+  off?: boolean; // colour grade switched off (kept, not used)
 }
 
 /** a transition id from core/transitions.ts (transition out: fade, flash or dissolve) */
@@ -40,10 +43,13 @@ export interface Track {
   kind: 'video' | 'audio';
   name: string;
   muted: boolean;
+  locked?: boolean; // nothing on it can be changed
 }
 
-export interface Clip extends Movable {
+export interface Clip extends Movable, PicTools {
   id: string;
+  /** blend mode with what is below (on/off keeps the choice) */
+  blend?: { mode: Blend; on?: boolean } | null;
   mediaId: string;
   track: string;
   start: number; // timeline seconds
@@ -87,10 +93,14 @@ export interface Lyric {
   track?: string; // lyric track id (default: the first track)
   segStarts?: (number | null)[] | null; // start time of each '|' line; [0] is the row start
   segEnters?: (EnterAnim | '')[] | null; // enter animation per '|' line ('' = the style's)
+  /** own look and animation (instead of its track's), e.g. for the chorus */
+  style?: LyricStyle | null;
+  /** own motion (keyframes, loop) instead of its track's */
+  motion?: Movable | null;
 }
 
 /** A lyric track: its own position, look and animation; lines on different tracks can show together. */
-export interface LyricTrack extends Movable { id: string; name: string; style: LyricStyle }
+export interface LyricTrack extends Movable { id: string; name: string; style: LyricStyle; locked?: boolean }
 
 export type EnterAnim =
   | 'none' | 'fade' | 'up' | 'down' | 'left' | 'right' | 'zin' | 'zout' | 'blur' | 'bounce' | 'word' | 'wordup' | 'karaoke';
@@ -171,7 +181,7 @@ export interface Short {
 export interface Project {
   version: number;
   name: string;
-  aspect: '16:9' | '9:16';
+  aspect: Aspect;
   fps: number;
   globalFade: number;
   media: MediaItem[];
@@ -185,7 +195,22 @@ export interface Project {
   customFonts: { name: string; path: string }[];
   /** bars or a wave that move with the music (off when null) */
   visualizer?: Visualizer | null;
+  /** the Text row (titles and stickers) is locked */
+  textLocked?: boolean;
+  /** effects layer: effects over all the video for a stretch of time */
+  fx?: Fx[];
+  fxLocked?: boolean;
 }
+
+export type Aspect = '16:9' | '9:16' | '1:1' | '4:5';
+/** width / height of a project shape */
+export const ratioOf = (a: Aspect | string): number => (a === '9:16' ? 9 / 16 : a === '1:1' ? 1 : a === '4:5' ? 4 / 5 : 16 / 9);
+export const ASPECTS: { v: Aspect; l: string; t: string }[] = [
+  { v: '16:9', l: '16:9', t: 'Wide 16:9 (YouTube, TV, computer)' },
+  { v: '9:16', l: '9:16', t: 'Tall 9:16 (Shorts, Reels, WhatsApp Status)' },
+  { v: '1:1', l: '1:1', t: 'Square 1:1 (Instagram, Facebook posts)' },
+  { v: '4:5', l: '4:5', t: 'Portrait 4:5 (Instagram feed)' },
+];
 
 export interface Visualizer {
   style: 'bars' | 'wave';
@@ -213,7 +238,7 @@ export interface Branding {
   font: string;
 }
 
-export type Selection = { type: 'clip' | 'lyric' | 'short' | 'title' | 'brand' | 'card'; id: string } | null;
+export type Selection = { type: 'clip' | 'lyric' | 'short' | 'title' | 'brand' | 'card' | 'fx'; id: string } | null;
 
 
 export const defaultEffect = (): Effect => ({ brightness: 0, contrast: 1, saturation: 1, blur: 0, grayscale: false, sepia: false, vignette: false, hue: 0 });
@@ -234,6 +259,11 @@ export const defaultCardStyles = (): { style: LyricStyle; subStyle: LyricStyle }
 const newCard = (title: string, duration: number): Card => ({ enabled: false, title, subtitle: '', duration, ...defaultCardStyles(), subDelay: 0.6, dim: 0.6 });
 
 /** Style of a lyric line's track. */
+/** The look a lyric line is drawn with: its own, or its track's. */
+export function lineStyle(d: Project, l: Lyric): LyricStyle { return l.style ?? trackOf(d, l).style; }
+/** The motion of a lyric line: its own, or its track's. */
+export function lineMotion(d: Project, l: Lyric): Movable { return l.motion ?? trackOf(d, l); }
+
 export function trackOf(d: Project, l: Lyric | string | null | undefined): LyricTrack {
   const id = typeof l === 'string' ? l : l?.track;
   return d.lyricTracks.find((t) => t.id === id) ?? d.lyricTracks[0];

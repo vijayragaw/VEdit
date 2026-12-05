@@ -49,6 +49,12 @@ async fn get_waveform(app: AppHandle, path: String) -> Result<String, String> {
     media::waveform(&path, &cache_dir(&app).join("waveforms"))
 }
 
+/// Where someone sings and where the beats are (no AI; cached).
+#[tauri::command]
+async fn sound_info(app: AppHandle, path: String) -> Result<media::SoundInfo, String> {
+    media::sound_info(&path, &cache_dir(&app).join("sound"))
+}
+
 #[tauri::command]
 async fn make_proxy(app: AppHandle, path: String, kind: String) -> Result<String, String> {
     media::proxy(&path, &kind, &cache_dir(&app).join("proxies"))
@@ -164,7 +170,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            ffmpeg_status, probe_media, make_thumbnail, get_waveform, make_proxy, read_lyrics_tags,
+            ffmpeg_status, probe_media, make_thumbnail, get_waveform, sound_info, make_proxy, read_lyrics_tags,
             write_overlay, write_text_file, save_project_file, load_project_file,
             autosave_write, autosave_read, session_start, session_end, files_exist,
             default_output_dir, reveal_in_folder,

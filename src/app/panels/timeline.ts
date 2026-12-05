@@ -7,9 +7,11 @@ import { Wave } from '../ui/ui';
 import { Icon } from '../ui/icons';
 import { effEnd } from '../core/lyrics';
 import { TransPicker } from './transition-picker';
+import { Settings } from '../core/settings';
+import { Fx, fxDef } from '../core/effects';
 import { transDef } from '../core/transitions';
 
-const HD = 150; // header column width
+const HD = 176; // header column width
 
 type Drag =
   | { kind: 'clip'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; len0: number; moved: boolean }
@@ -19,6 +21,7 @@ type Drag =
   | { kind: 'vol'; id: string; i: number; lane: DOMRect; start: number }
   | { kind: 'multi'; x0: number; base: Map<string, number>; moved: boolean }
   | { kind: 'short'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
+  | { kind: 'fx'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
   | { kind: 'title'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
   | { kind: 'ruler' };
 
@@ -38,6 +41,8 @@ type Drag =
       <button class="sm ghost" (click)="store.range.set(null)" title="Clear the picked part (Esc)">×</button>
     }
     <span class="div"></span>
+    <button class="ib" [class.on]="settings.voiceShow()" (click)="settings.setVoiceShow(!settings.voiceShow())" title="Voice: shade where someone sings on the music, and snap lyric lines to where singing starts ([ and ] jump there)" aria-label="Voice shading"><ve-icon name="mic" /></button>
+    <button class="ib" [class.on]="settings.beatShow()" (click)="settings.setBeatShow(!settings.beatShow())" [title]="'Beats: marks on the ruler, and snap cuts and transitions to the beat' + (bpm() ? ' (' + bpm() + ' BPM)' : '')" aria-label="Beat marks"><ve-icon name="beat" /></button>
     <button class="ib" [class.on]="store.moveWithSong()" (click)="store.moveWithSong.set(!store.moveWithSong())" title="Lyrics follow cuts: when you cut or paste music, lyrics, text and Shorts after that point move with the song" aria-label="Lyrics follow cuts"><ve-icon name="lyrics" /></button>
     <button class="ib" [class.on]="store.snapOn()" (click)="store.snapOn.set(!store.snapOn())" title="Snap to edges and playhead" aria-label="Snap"><ve-icon name="magnet" /></button>
     <button class="sm ghost" (click)="store.addTrack('video')" title="Add a video track">+ Video track</button>
@@ -56,6 +61,7 @@ type Drag =
         <div class="hd"></div>
         <div class="lane" (pointerdown)="rulerDown($event)">
           @for (tk of ticks(); track tk.t) { <span class="tick" [style.left.px]="tk.t*pps()"><b>{{ tk.label }}</b></span> }
+          @if (settings.beatShow()) { @for (b of beatsShown(); track $index) { <i class="beat" [style.left.px]="b * pps()"></i> } }
         </div>
       </div>
       <div class="tr shorts">
@@ -70,7 +76,8 @@ type Drag =
         </div>
       </div>
       <div class="tr ttl">
-        <div class="hd"><ve-icon name="text" [size]="13" /> Text</div>
+        <div class="hd"><ve-icon name="text" [size]="13" /> <span class="nm">Text</span>
+          <button class="ib s lk" [class.on]="store.doc().textLocked" (click)="store.toggleLock('text')" [title]="store.doc().textLocked ? 'Unlock the Text row' : 'Lock the Text row: its texts cannot be changed'" aria-label="Lock Text row"><ve-icon [name]="store.doc().textLocked ? 'lock' : 'unlock'" [size]="13" /></button></div>
         <div class="lane">
           @for (t of store.doc().titles; track t.id) {
             <div class="blk title" [class.stk]="t.kind === 'sticker'" [class.sel]="isSel('title', t.id)" [style.left.px]="t.start*pps()"
@@ -83,7 +90,8 @@ type Drag =
       </div>
       @for (lt of store.doc().lyricTracks; track lt.id; let li = $index) {
         <div class="tr lyr" [attr.data-ltrack]="lt.id" [class.cur]="lt.id === store.curTrackId()">
-          <div class="hd" (click)="store.curTrack.set(lt.id)" [title]="lt.name + ': click to edit its look on the right'"><ve-icon name="lyrics" [size]="13" /> <span class="nm">{{ lt.name }}</span></div>
+          <div class="hd" (click)="store.curTrack.set(lt.id)" [title]="lt.name + ': click to edit its look on the right'"><ve-icon name="lyrics" [size]="13" /> <span class="nm">{{ lt.name }}</span>
+            <button class="ib s lk" [class.on]="lt.locked" (click)="$event.stopPropagation(); store.toggleLock(lt.id)" [title]="lt.locked ? 'Unlock ' + lt.name : 'Lock ' + lt.name + ': its lines and look cannot be changed'" [attr.aria-label]="'Lock ' + lt.name"><ve-icon [name]="lt.locked ? 'lock' : 'unlock'" [size]="13" /></button></div>
           <div class="lane">
             @for (l of lyricsOn(lt.id); track l.id) {
               <div class="blk lyric" [class.l2]="li % 2 === 1" [class.sel]="isSel('lyric', l.id)" [style.left.px]="l.start!*pps()"
@@ -97,14 +105,26 @@ type Drag =
           </div>
         </div>
       }
+      <div class="tr fxr" [class.locked]="store.doc().fxLocked">
+        <div class="hd"><ve-icon name="sparkle" [size]="13" /> <span class="nm">Effects</span>
+          <button class="ib s lk" [class.on]="store.doc().fxLocked" (click)="store.toggleLock('fx')" [title]="store.doc().fxLocked ? 'Unlock the Effects row' : 'Lock the Effects row'" aria-label="Lock Effects row"><ve-icon [name]="store.doc().fxLocked ? 'lock' : 'unlock'" [size]="13" /></button></div>
+        <div class="lane">
+          @for (f of store.doc().fx ?? []; track f.id) {
+            <div class="blk fxb" [class.off]="f.on === false" [class.sel]="isSel('fx', f.id)" [style.left.px]="f.start*pps()" [style.width.px]="Math.max(8, (f.end-f.start)*pps())" (pointerdown)="fxDown($event, f)" [title]="fxName(f.kind) + (f.on === false ? ' (off)' : '')">
+              <i class="h l"></i><span>✦ {{ fxName(f.kind) }}</span><i class="h r"></i>
+            </div>
+          }
+        </div>
+      </div>
       @for (t of store.doc().tracks; track t.id) {
-        <div class="tr trk" [class.aud]="t.kind==='audio'" [class.big]="t.kind==='audio' && store.selectedClip()?.track === t.id" [attr.data-track]="t.id">
+        <div class="tr trk" [class.locked]="t.locked" [class.aud]="t.kind==='audio'" [class.big]="t.kind==='audio' && store.selectedClip()?.track === t.id" [attr.data-track]="t.id">
           <div class="hd">
             <ve-icon [name]="t.kind === 'audio' ? 'audio' : 'video'" [size]="13" />
             <span class="nm">{{ t.name }}</span>
+            <button class="ib s lk" [class.on]="t.locked" (click)="store.toggleLock(t.id)" [title]="t.locked ? 'Unlock ' + t.name : 'Lock ' + t.name + ': its clips cannot be moved, trimmed, cut or deleted'" [attr.aria-label]="'Lock ' + t.name"><ve-icon [name]="t.locked ? 'lock' : 'unlock'" [size]="13" /></button>
             <button class="ib s" [class.on]="t.muted" (click)="store.setTrack(t.id, {muted: !t.muted})" [title]="t.muted ? 'Unmute track' : 'Mute track sound'" [attr.aria-label]="'Mute ' + t.name"><ve-icon [name]="t.muted ? 'mute' : 'volume'" [size]="13" /></button>
             <button class="ib s" (click)="store.rippleTrack(t.id)" title="Close gaps on this track" [attr.aria-label]="'Close gaps on ' + t.name"><ve-icon name="gap" [size]="13" /></button>
-            <button class="ib s" (click)="store.removeTrack(t.id)" title="Remove empty track" [attr.aria-label]="'Remove ' + t.name"><ve-icon name="close" [size]="13" /></button>
+            <button class="ib s" (click)="store.removeTrack(t.id)" title="Remove this track (asks first if it has clips)" [attr.aria-label]="'Remove ' + t.name"><ve-icon name="close" [size]="13" /></button>
           </div>
           <div class="lane" [attr.data-track]="t.id" [class.dropok]="dropTrack() === t.id" (dragover)="$event.preventDefault()" (drop)="drop($event, t.id)" (pointerdown)="laneDown($event)">
             @if (dropTrack() === t.id && dropAt() !== null) { <i class="dropmark" [style.left.px]="dropAt()! * pps()"></i> }
@@ -113,6 +133,7 @@ type Drag =
                    [style.left.px]="c.start*pps()" [style.width.px]="c.length*pps()"
                    [style.background-image]="thumbOf(c)" (pointerdown)="clipDown($event, c)" [title]="nameOf(c)">
                 @if (t.kind==='audio' || c.audioOn) {
+                  @if (settings.voiceShow()) { @for (v of voiceOf(c); track $index) { <i class="vsh" [style.left.px]="v[0] * pps()" [style.width.px]="(v[1] - v[0]) * pps()" title="Singing (found from the song)"></i> } }
                   <canvas class="wv" [wave]="peaksOf(c)" [inPoint]="c.inPoint" [region]="c.region" [lead]="c.lead" [length]="c.length" [speed]="c.speed" [pps]="pps()" [version]="store.peaksVersion()"></canvas>
                 }
                 @if (range()?.clipId === c.id) {
@@ -169,6 +190,8 @@ type Drag =
     .tr.ruler{height:26px;position:sticky;top:0;z-index:7;background:var(--bg2)}
     .tr.shorts{height:26px}.tr.lyr{height:34px}.tr.ttl{height:30px}
     .tr.lyr.cur .hd{color:var(--ac2)}
+    .lk{opacity:.45}.lk.on{opacity:1;color:var(--ac2)}
+    .tr.locked .lane{background-image:repeating-linear-gradient(135deg,transparent 0 8px,rgba(255,255,255,.035) 8px 16px)}
     .tr.trk.big{height:110px}.tr.trk.big .clip{height:100px}.tr.trk.big .clip .wv{height:80px}
     .rng{position:absolute;top:0;bottom:0;background:rgba(255,213,74,.28);border-left:1px solid #ffd54a;border-right:1px solid #ffd54a;pointer-events:none;z-index:1}
     .vol{position:absolute;left:0;top:0;z-index:3;overflow:visible}
@@ -177,7 +200,8 @@ type Drag =
     .blk.lyric.l2{background:#4a2f6b;border-color:#a77be6}
     .hd{position:sticky;left:0;z-index:6;flex:0 0 ${HD}px;width:${HD}px;background:var(--bg1);border-right:1px solid var(--line);display:flex;align-items:center;gap:5px;padding:0 8px;font-size:12px;color:var(--ink2)}
     .tr.ruler .hd{z-index:8}
-    .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .hd .ib{flex:none}
     .lane{position:relative;flex:1}
     .tr.trk .lane{background:repeating-linear-gradient(90deg,transparent 0 99px,rgba(255,255,255,.025) 99px 100px)}
     .tr.aud .lane{background-color:rgba(139,92,246,.04)}
@@ -193,6 +217,10 @@ type Drag =
     .clip .miss{color:#fbbf24}
     .lane.dropok{background:color-mix(in srgb, var(--ac) 14%, transparent);outline:1px dashed var(--ac);outline-offset:-1px}
     .dropmark{position:absolute;top:0;bottom:0;width:2px;background:var(--ac);z-index:6}
+    .beat{position:absolute;bottom:0;width:1px;height:7px;background:var(--ac2);opacity:.7;pointer-events:none}
+    .vsh{position:absolute;top:0;bottom:0;background:rgba(255,213,74,.16);border-left:2px solid rgba(255,213,74,.75);pointer-events:none;z-index:0}
+    .blk.fxb{background:linear-gradient(90deg,#6d3bd1,#b04fd8);color:#fff}
+    .blk.fxb.off{opacity:.4;filter:grayscale(1)}
     .join{position:absolute;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;padding:0;border-radius:50%;display:grid;place-items:center;z-index:4;
       background:var(--bg1);border:1px solid var(--line2);color:var(--ink2);opacity:.85;box-shadow:0 1px 4px rgba(0,0,0,.5)}
     .join:hover,.join.open{opacity:1;background:var(--ac);color:var(--on-ac);border-color:var(--ac)}
@@ -268,6 +296,18 @@ export class Timeline {
   }
   get menu() { return this.store.transMenu; }
   transName(k: string) { return transDef(k)?.name ?? k; }
+  settings = inject(Settings);
+  /** beats in view (thinned out when zoomed far out) */
+  beatsShown = computed(() => { const b = this.store.beatTimes(); return this.pps() < 12 ? b.filter((_, i) => i % 4 === 0) : b; });
+  bpm = computed(() => { this.store.soundVersion(); for (const s of this.store.sound.values()) if (s.bpm) return Math.round(s.bpm); return 0; });
+  /** sung parts of a music clip, in seconds from the clip's start */
+  voiceOf(c: Clip): [number, number][] {
+    this.store.soundVersion();
+    const s = this.store.sound.get(c.mediaId);
+    if (!s || c.loop) return [];
+    const sp = c.speed || 1;
+    return s.voice.map(([a, b]) => [(a - c.inPoint) / sp, (b - c.inPoint) / sp] as [number, number]).filter(([a, b]) => b > 0 && a < c.length).map(([a, b]) => [Math.max(0, a), Math.min(c.length, b)]);
+  }
   keyDown(e: PointerEvent, t: number) { e.stopPropagation(); e.preventDefault(); this.engine.seek(t); }
   openMenu(e: MouseEvent, b: Clip) {
     this.store.selection.set({ type: 'clip', id: b.id });
@@ -366,6 +406,8 @@ export class Timeline {
     for (const l of d.lyrics) if (l.start != null) pts.push(l.start, this.lEnd(l));
     for (const s of d.shorts) pts.push(s.start, s.end);
     for (const t of d.titles) pts.push(t.start, t.end);
+    if (this.settings.voiceShow()) pts.push(...this.store.voiceStarts());
+    if (this.settings.beatShow()) pts.push(...this.store.beatTimes());
     return pts;
   }
   private snap(t: number, pts: number[]): number {
@@ -388,9 +430,19 @@ export class Timeline {
   }
 
   /* ------------------------------ clip drag ------------------------------ */
+  /** a locked item can be picked (to see its settings) but not dragged */
+  private lockedPick(type: 'clip' | 'lyric' | 'title', id: string): boolean {
+    const name = this.store.lockedName(type, id);
+    if (!name) return false;
+    this.store.clearMulti();
+    this.store.selection.set({ type, id });
+    this.store.notify(`${name} is locked. Click its 🔒 to unlock it.`);
+    return true;
+  }
   clipDown(e: PointerEvent, c: Clip) {
     e.preventDefault(); e.stopPropagation();
     if (e.button === 2) return;
+    if (this.lockedPick('clip', c.id)) return;
     const t = e.target as HTMLElement;
     const mode = t.classList.contains('l') ? 'l' : t.classList.contains('r') ? 'r' : 'move';
     if (e.ctrlKey || e.metaKey) { this.store.toggleMulti('clip', c.id); return; }
@@ -414,6 +466,7 @@ export class Timeline {
   }
   lyricDown(e: PointerEvent, l: Lyric) {
     e.preventDefault(); e.stopPropagation();
+    if (this.lockedPick('lyric', l.id)) return;
     const t = e.target as HTMLElement;
     const mode = t.classList.contains('l') ? 'l' : t.classList.contains('r') ? 'r' : 'move';
     if (e.ctrlKey || e.metaKey) { this.store.toggleMulti('lyric', l.id); return; }
@@ -421,6 +474,17 @@ export class Timeline {
     this.store.selection.set({ type: 'lyric', id: l.id });
     if (l.track) this.store.curTrack.set(l.track);
     this.drag = { kind: 'lyric', mode, id: l.id, x0: e.clientX, start0: l.start!, end0: this.lEnd(l), hadEnd: l.end != null, words0: l.words ?? null, segs0: l.segStarts ?? null };
+    this.store.beginGesture();
+    this.listen();
+  }
+  fxName(k: string) { return fxDef(k)?.name ?? k; }
+  fxDown(e: PointerEvent, f: Fx) {
+    e.preventDefault(); e.stopPropagation();
+    this.store.selection.set({ type: 'fx', id: f.id });
+    if (this.store.doc().fxLocked) { this.store.notify('Effects is locked. Click its 🔒 to unlock it.'); return; }
+    const t = e.target as HTMLElement;
+    const mode = t.classList.contains('l') ? 'l' : t.classList.contains('r') ? 'r' : 'move';
+    this.drag = { kind: 'fx', mode, id: f.id, x0: e.clientX, start0: f.start, end0: f.end };
     this.store.beginGesture();
     this.listen();
   }
@@ -436,6 +500,7 @@ export class Timeline {
 
   titleDown(e: PointerEvent, ti: Title) {
     e.preventDefault(); e.stopPropagation();
+    if (this.lockedPick('title', ti.id)) return;
     const t = e.target as HTMLElement;
     const mode = t.classList.contains('l') ? 'l' : t.classList.contains('r') ? 'r' : 'move';
     if (e.ctrlKey || e.metaKey) { this.store.toggleMulti('title', ti.id); return; }
@@ -547,6 +612,13 @@ export class Timeline {
         this.store.updateTitle(d.id, { start: +s.toFixed(2), end: +(s + len).toFixed(2) });
       } else if (d.mode === 'l') this.store.updateTitle(d.id, { start: +Math.max(0, Math.min(this.snap(d.start0 + dt, pts), d.end0 - 0.1)).toFixed(2) });
       else this.store.updateTitle(d.id, { end: +Math.max(d.start0 + 0.1, this.snap(d.end0 + dt, pts)).toFixed(2) });
+    } else if (d.kind === 'fx') {
+      const pts = this.snapPoints();
+      if (d.mode === 'move') {
+        const s = Math.max(0, this.snap(d.start0 + dt, pts)), len = d.end0 - d.start0;
+        this.store.updateFx(d.id, { start: +s.toFixed(2), end: +(s + len).toFixed(2) });
+      } else if (d.mode === 'l') this.store.updateFx(d.id, { start: +Math.max(0, Math.min(this.snap(d.start0 + dt, pts), d.end0 - 0.2)).toFixed(2) });
+      else this.store.updateFx(d.id, { end: +Math.max(d.start0 + 0.2, this.snap(d.end0 + dt, pts)).toFixed(2) });
     } else if (d.kind === 'short') {
       const pts = this.snapPoints();
       if (d.mode === 'move') {

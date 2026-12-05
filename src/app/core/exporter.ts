@@ -1,11 +1,13 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { Api, FfStatus, JobView } from './tauri';
 import { Store } from './store';
-import { Clip, Short, uid } from './models';
+import { Clip, Short, uid, lineMotion, lineStyle, ratioOf } from './models';
 import { brandingPng, cardDimPng, cardItems, hasBranding, lyricFrames, lyricPngAt, ensureStyles } from './overlay';
 import { contentEnd, effectiveClips, layerOf, prevOf, transLen } from './timeline-util';
 import { leakLayer, shapePath, transDef } from './transitions';
 import { Movable } from './motion';
+import { maskPng } from './cutout';
+import { LOOP_SECONDS, fxDef, loopFrames } from './effects';
 import { effEnd, timed, titleAsLyric, toSrt } from './lyrics';
 import { dirname, isSeeThrough, join } from './pathutil';
 import { Lyric, LyricStyle, projectStyles, trackOf } from './models';
@@ -15,7 +17,7 @@ export interface ExportSettings {
   fps: 30 | 60;
   quality: 'fast' | 'standard' | 'high';
   encoder: 'cpu' | 'gpu';
-  shape: 'project' | 'wide' | 'tall';
+  shape: 'project' | 'wide' | 'tall' | 'square' | 'portrait';
   outDir: string;
 }
 
@@ -57,6 +59,14 @@ export class Exporter {
     const q = this.settings().res;
     return tall ? [(q * 9) / 16, q] : [(q * 16) / 9, q];
   }
+  /** picture size for a shape (width / height); the height is the chosen resolution */
+  sizeR(r: number): [number, number] { const q = this.settings().res; return [Math.round((q * r) / 2) * 2, q]; }
+  /** width / height the export uses */
+  shapeRatio(): number {
+    const s = this.settings().shape;
+    return s === 'tall' ? 9 / 16 : s === 'wide' ? 16 / 9 : s === 'square' ? 1 : s === 'portrait' ? 4 / 5 : ratioOf(this.store.doc().aspect);
+  }
+  private shapeTag(): string { const r = this.shapeRatio(); return r === 9 / 16 ? '-tall' : r === 1 ? '-square' : r === 4 / 5 ? '-4x5' : ''; }
   private encoderName(): string {
     const s = this.settings();
     if (s.encoder === 'cpu') return 'libx264';
@@ -80,7 +90,7 @@ export class Exporter {
     const s = this.settings();
     if (!Api.isTauri()) throw new Error('Exporting needs the V Edit desktop app (FFmpeg runs locally there).');
     if (!this.ff().ok) throw new Error('FFmpeg was not found. Reinstall V Edit, or place ffmpeg.exe and ffprobe.exe next to V Edit.exe.');
-    const [W0, H0] = this.size(o.tall);
+    const [W0, H0] = o.short ? this.size(true) : this.sizeR(this.shapeRatio());
     const W = Math.round(W0), H = Math.round(H0);
     const id = uid();
     const clips = effectiveClips(d, o.short);
@@ -93,6 +103,13 @@ export class Exporter {
       if (m.missing) { missing.push(m.name); continue; }
       const tr = d.tracks.find((t) => t.id === c.track);
       const rc = this.rclip(c, m.kind, m.path, m.hasAudio, !!tr?.muted, layerOf(d, c.track), m.kind === 'video' ? m.duration : 0);
+      // a shape mask goes to FFmpeg as a picture drawn here (same drawing as the player)
+      if (c.mask && c.mask.on !== false && m.kind !== 'audio') {
+        const cr = c.crop && c.crop.on !== false ? c.crop : { l: 0, t: 0, r: 0, b: 0 };
+        let asp = ((m.width || 16) * (1 - cr.l - cr.r)) / Math.max(1, (m.height || 9) * (1 - cr.t - cr.b));
+        if (c.rot === 90 || c.rot === 270) asp = 1 / asp;
+        rc.maskPng = await Api.writeOverlay(id, `mask_${c.id}`, maskPng(c.mask, asp));
+      }
       // shape and light-leak transitions need their moving mask / light drawn here
       const def = transDef(c.transitionIn?.kind), a = prevOf(c, clips);
       if (def?.frames && a && c.start >= o.start) {
@@ -121,8 +138,7 @@ export class Exporter {
       }
     }
     for (const ly of timed(d.lyrics).filter((l) => l.text.trim())) {
-      const tk = trackOf(d, ly);
-      items.push({ ly, st: tk.style, a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly', mv: tk });
+      items.push({ ly, st: lineStyle(d, ly), a: ly.start!, b: effEnd(d.lyrics, ly, this.store.duration()), tag: 'ly', mv: lineMotion(d, ly) });
     }
     for (const ti of d.titles.filter((x) => x.text.trim())) items.push({ ly: titleAsLyric(ti), st: ti.style, a: ti.start, b: ti.end, tag: 'ti', mv: ti });
     const shown = items.filter((it) => it.b > o.start && it.a < o.end);
@@ -164,9 +180,30 @@ export class Exporter {
       id, name: o.name, output, width: W, height: H, fps: s.fps, start: o.start, end: o.end,
       encoder: this.encoderName(), crf: CRF[s.quality], audioBitrateK: 192, still: !!o.still,
       globalFade: o.short ? 0 : d.globalFade, clips: rclips, overlays, visualizer: d.visualizer ?? null,
+      fx: await this.fxList(id, W, H, o.start, o.end), beatPeriod: this.store.beatGrid()?.period ?? 0, beatPhase: (this.store.beatGrid()?.phase ?? 0) - o.start,
     };
     this.prep.set('');
     await Api.queueAdd(req);
+  }
+
+  /** Effects in the exported part (times from its start); particle loops are drawn here as frames. */
+  private async fxList(id: string, W: number, H: number, a: number, b: number) {
+    const out = [];
+    const q = (p: string) => "'" + p.replace(/\\/g, '/').replace(/'/g, "'\\''") + "'";
+    for (const f of this.store.doc().fx ?? []) {
+      if (f.on === false || f.end <= a || f.start >= b) continue;
+      let frames = '';
+      if (fxDef(f.kind)?.loop) {
+        this.prep.set('Preparing effects');
+        const pngs = loopFrames(f.kind, f.strength ?? 0.6, W, H);
+        let list = 'ffconcat version 1.0\n', last = '';
+        for (let i = 0; i < pngs.length; i++) { last = await Api.writeOverlay(id, `fx_${f.id}_${i}`, pngs[i]); list += `file ${q(last)}\nduration ${(LOOP_SECONDS / pngs.length).toFixed(4)}\n`; }
+        frames = join(dirname(last), `fx_${f.id}.ffconcat`);
+        await Api.writeText(frames, list);
+      }
+      out.push({ kind: f.kind, start: Math.max(0, f.start - a), end: Math.min(b, f.end) - a, strength: f.strength ?? 0.6, effect: f.effect ?? null, frames });
+    }
+    return out;
   }
 
   /** Frames for a shape (white on black) or light-leak transition, at a quarter of the size; FFmpeg scales them up. */
@@ -193,14 +230,19 @@ export class Exporter {
   private rclip(c: Clip, kind: string, path: string, hasAudio: boolean, trackMuted: boolean, layer: number, srcDur = 0) {
     return {
       srcDur,
-      alpha: kind === 'image' && isSeeThrough(path),
+      alpha: (kind === 'image' && isSeeThrough(path)) || !!(c.key && c.key.on !== false) || !!(c.mask && c.mask.on !== false),
+      crop: c.crop && c.crop.on !== false ? { l: c.crop.l, t: c.crop.t, r: c.crop.r, b: c.crop.b } : null,
+      rot: c.rot ?? 0, flipH: !!c.flipH, flipV: !!c.flipV,
+      key: c.key && c.key.on !== false ? { color: c.key.color, sim: c.key.sim, blend: c.key.blend } : null,
+      maskPng: '',
+      blend: c.blend && c.blend.on !== false && c.blend.mode !== 'normal' ? c.blend.mode : '',
       kind, path, layer, start: c.start, length: c.length, inPoint: c.inPoint, region: c.region, lead: c.lead, looped: c.loop && kind !== 'image',
       hasAudio, audioOn: c.audioOn && !trackMuted, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
       transitionIn: c.transitionIn as ({ kind: string; duration: number; frames?: string } | null), transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
       speed: kind === 'image' ? 1 : c.speed || 1, zoom: c.zoom || 1, panX: c.panX ?? 0.5, panY: c.panY ?? 0.5, darkness: c.darkness || 0,
       pip: !!c.pip, boxX: c.boxX ?? 0.5, boxY: c.boxY ?? 0.5, boxW: c.boxW ?? 0.4,
       volPts: (c.volPts ?? []).slice().sort((a, b) => a.t - b.t),
-      keys: (c.keys ?? []).slice().sort((a, b) => a.t - b.t), animIn: c.animIn ?? null, animOut: c.animOut ?? null, animLoop: c.animLoop ?? null,
+      ...(c.motionOff ? { keys: [], animIn: null, animOut: null, animLoop: null } : { keys: (c.keys ?? []).slice().sort((a, b) => a.t - b.t), animIn: c.animIn ?? null, animOut: c.animOut ?? null, animLoop: c.animLoop ?? null }),
     };
   }
 
@@ -216,7 +258,7 @@ export class Exporter {
       if (end < 0.1) throw new Error('Nothing to export yet. Add clips to the timeline first.');
       const tall = this.shapeTall();
       await this.queue({
-        name: d.name + (test ? ' (test)' : ''), base: d.name + (test ? '-test' : '') + (tall ? '-tall' : ''),
+        name: d.name + (test ? ' (test)' : ''), base: d.name + (test ? '-test' : '') + this.shapeTag(),
         tall, start: 0, end: test ? Math.min(20, end) : end,
       });
       this.store.notify('Added to the render queue');
@@ -230,7 +272,7 @@ export class Exporter {
       if (!(end - from >= 0.5)) throw new Error('Choose a part that is at least half a second long.');
       const tall = this.shapeTall();
       const tag = `${Math.floor(from / 60)}m${Math.floor(from % 60)}s`;
-      await this.queue({ name: `${d.name} (part)`, base: `${d.name}-part-${tag}` + (tall ? '-tall' : ''), tall, start: Math.max(0, from), end });
+      await this.queue({ name: `${d.name} (part)`, base: `${d.name}-part-${tag}` + this.shapeTag(), tall, start: Math.max(0, from), end });
       this.store.notify('Part added to the render queue');
     } catch (e) { this.fail(e); }
   }

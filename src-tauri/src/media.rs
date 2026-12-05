@@ -240,3 +240,212 @@ pub fn proxy(path: &str, kind: &str, dir: &Path) -> Result<String, String> {
     std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     Ok(out.to_string_lossy().into_owned())
 }
+
+/* ------------------------------------------------------------------ voice and beats
+   No AI. Voice: film-song singers sit in the centre of the stereo mix, most instruments are spread
+   left and right; the centre minus the sides, in the voice range (250–3500 Hz), shows where someone
+   sings. Beats: rises in loudness, then the steady pulse that best fits them. */
+
+#[derive(serde::Serialize, Clone, Debug, Default)]
+pub struct SoundInfo {
+    /// parts with singing, seconds in the file
+    pub voice: Vec<[f64; 2]>,
+    pub beats: Vec<f64>,
+    pub bpm: f64,
+    /// true when the song is mono, so voice parts are only a guess from loudness
+    pub mono: bool,
+}
+
+/// Reads the file as two signals at 8 kHz: the centre and the sides, both in the voice range.
+fn mid_side(path: &str) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let mut child = ffmpeg::command(&ffmpeg::ffmpeg())
+        .args([
+            "-v", "error", "-i", path, "-vn", "-filter_complex",
+            "[0:a]aformat=channel_layouts=stereo,asplit[a][b];\
+             [a]pan=mono|c0=0.5*c0+0.5*c1,highpass=f=250,lowpass=f=3500[m];\
+             [b]pan=mono|c0=0.5*c0-0.5*c1,highpass=f=250,lowpass=f=3500[s];\
+             [m][s]amerge=inputs=2[o]",
+            "-map", "[o]", "-ar", "8000", "-f", "s16le", "-",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut so = child.stdout.take().ok_or("no output")?;
+    let mut raw = vec![];
+    so.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let _ = child.wait();
+    let (mut m, mut s) = (Vec::with_capacity(raw.len() / 4), Vec::with_capacity(raw.len() / 4));
+    for f in raw.chunks_exact(4) {
+        m.push(i16::from_le_bytes([f[0], f[1]]) as f32 / 32768.0);
+        s.push(i16::from_le_bytes([f[2], f[3]]) as f32 / 32768.0);
+    }
+    Ok((m, s))
+}
+
+fn rms(x: &[f32]) -> f32 {
+    if x.is_empty() { return 0.0; }
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+fn percentile(v: &[f32], q: f32) -> f32 {
+    let mut s: Vec<f32> = v.iter().cloned().filter(|x| x.is_finite()).collect();
+    if s.is_empty() { return 0.0; }
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    s[((s.len() - 1) as f32 * q).round() as usize]
+}
+
+/// Voice parts from centre and side signals (8 kHz).
+pub fn voice_parts(m: &[f32], s: &[f32]) -> (Vec<[f64; 2]>, bool) {
+    let hop = 400; // 50 ms
+    let n = m.len() / hop;
+    if n < 4 { return (vec![], false); }
+    let em: Vec<f32> = (0..n).map(|i| rms(&m[i * hop..(i + 1) * hop])).collect();
+    let es: Vec<f32> = (0..n).map(|i| rms(&s[i * hop..(i + 1) * hop])).collect();
+    let mono = es.iter().sum::<f32>() < 0.02 * em.iter().sum::<f32>().max(1e-9);
+    // how much the centre stands out over the sides
+    let raw: Vec<f32> = (0..n).map(|i| if mono { em[i] } else { (em[i] - 1.1 * es[i]).max(0.0) }).collect();
+    // smooth over 250 ms
+    let k = 2usize;
+    let sm: Vec<f32> = (0..n).map(|i| {
+        let a = i.saturating_sub(k); let b = (i + k + 1).min(n);
+        raw[a..b].iter().sum::<f32>() / (b - a) as f32
+    }).collect();
+    let top = percentile(&sm, 0.9);
+    let floor = percentile(&sm, 0.2);
+    let on = floor + (top - floor) * if mono { 0.45 } else { 0.3 };
+    let off = floor + (top - floor) * if mono { 0.3 } else { 0.18 };
+    let mut parts: Vec<[f64; 2]> = vec![];
+    let mut cur: Option<usize> = None;
+    for i in 0..n {
+        match cur {
+            None if sm[i] > on => cur = Some(i),
+            Some(a) if sm[i] < off => { parts.push([a as f64 * 0.05, i as f64 * 0.05]); cur = None; }
+            _ => {}
+        }
+    }
+    if let Some(a) = cur { parts.push([a as f64 * 0.05, n as f64 * 0.05]); }
+    // join parts with short breaths between them, drop very short ones
+    let mut out: Vec<[f64; 2]> = vec![];
+    for p in parts {
+        if let Some(l) = out.last_mut() { if p[0] - l[1] < 0.3 { l[1] = p[1]; continue; } }
+        out.push(p);
+    }
+    out.retain(|p| p[1] - p[0] >= 0.35);
+    (out, mono)
+}
+
+/// Beats (seconds) and tempo from the loudness of the whole sound (8 kHz).
+pub fn beats(m: &[f32], s: &[f32]) -> (Vec<f64>, f64) {
+    let hop = 80; // 10 ms
+    let n = m.len() / hop;
+    if n < 300 { return (vec![], 0.0); }
+    let le: Vec<f32> = (0..n).map(|i| {
+        let a = i * hop; let b = a + hop;
+        let e = m[a..b].iter().zip(&s[a..b]).map(|(x, y)| x * x + y * y).sum::<f32>() / hop as f32;
+        (e + 1e-7).ln()
+    }).collect();
+    // onset strength: how much louder than the 100 ms before
+    let mut on = vec![0f32; n];
+    for i in 10..n {
+        let prev = le[i - 10..i].iter().sum::<f32>() / 10.0;
+        on[i] = (le[i] - prev).max(0.0);
+    }
+    // tempo: the period (60–180 BPM) the onsets repeat at most
+    let (lo, hi) = (33usize, 100usize); // frames: 180 BPM .. 60 BPM
+    let mean = on.iter().sum::<f32>() / n as f32;
+    let c: Vec<f32> = on.iter().map(|v| v - mean).collect();
+    let mut best = (0usize, f32::MIN);
+    for lag in lo..=hi {
+        let mut acc = 0f32;
+        for i in lag..n { acc += c[i] * c[i - lag]; }
+        // a mild preference for 80–130 BPM, where most songs are
+        let bpm = 6000.0 / lag as f32;
+        let w = 1.0 - ((bpm - 105.0) / 120.0).powi(2) * 0.5;
+        if acc * w > best.1 { best = (lag, acc * w); }
+    }
+    let period = best.0.max(1);
+    // phase: where the pulse lines up with the most onsets
+    let mut ph = (0usize, f32::MIN);
+    for p in 0..period {
+        let s: f32 = (p..n).step_by(period).map(|i| on[i]).sum();
+        if s > ph.1 { ph = (p, s); }
+    }
+    // the grid, each beat nudged (±20 ms) to the strongest onset near it; quiet parts get no beats
+    let quiet = percentile(&le, 0.1) + 1.5;
+    let mut out = vec![];
+    let mut i = ph.0;
+    while i < n {
+        let a = i.saturating_sub(2); let b = (i + 3).min(n);
+        let j = (a..b).max_by(|x, y| on[*x].partial_cmp(&on[*y]).unwrap()).unwrap_or(i);
+        let at = if on[j] > 0.0 { j } else { i };
+        if le[at.min(n - 1)] > quiet { out.push(at as f64 * 0.01); }
+        i += period;
+    }
+    (out, 6000.0 / period as f64)
+}
+
+/// Voice parts and beats of a song (cached).
+pub fn sound_info(path: &str, dir: &Path) -> Result<SoundInfo, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let cache: PathBuf = dir.join(format!("{}.json", cache_key(path, "snd2")));
+    if let Ok(t) = std::fs::read_to_string(&cache) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+            let voice = v["voice"].as_array().map(|a| a.iter().filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?])).collect()).unwrap_or_default();
+            let beats = v["beats"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+            return Ok(SoundInfo { voice, beats, bpm: v["bpm"].as_f64().unwrap_or(0.0), mono: v["mono"].as_bool().unwrap_or(false) });
+        }
+    }
+    let (m, s) = mid_side(path)?;
+    let (voice, mono) = voice_parts(&m, &s);
+    let (beats, bpm) = beats(&m, &s);
+    let info = SoundInfo { voice, beats, bpm, mono };
+    let _ = std::fs::write(&cache, serde_json::to_string(&serde_json::json!({ "voice": info.voice, "beats": info.beats, "bpm": info.bpm, "mono": info.mono })).unwrap_or_default());
+    Ok(info)
+}
+
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+    #[test]
+    fn finds_voice_parts_and_beats_in_a_made_up_song() {
+        if crate::ffmpeg::version().is_none() { return; }
+        let d = std::env::temp_dir().join(format!("vedit-snd-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("song.wav").to_string_lossy().into_owned();
+        // instruments: different on left and right; drums: a click every 0.5 s (120 BPM) on both sides,
+        // panned; voice: a gliding tone in the centre at 2–5 s, 7–10 s and 12–14 s
+        let voice = "between(t,2,5)+between(t,7,10)+between(t,12,14)";
+        let st = crate::ffmpeg::command(&crate::ffmpeg::ffmpeg())
+            .args(["-y", "-v", "error",
+                "-f", "lavfi", "-i", "anoisesrc=d=16:c=pink:a=0.05:r=44100",
+                "-f", "lavfi", "-i", "anoisesrc=d=16:c=brown:a=0.05:r=44100:seed=7",
+                "-f", "lavfi", "-i", &format!("aevalsrc='({voice})*0.35*sin(2*PI*(330+40*sin(2*PI*5*t))*t)':s=44100:d=16"),
+                "-f", "lavfi", "-i", "aevalsrc='0.9*exp(-60*mod(t,0.5))*sin(2*PI*90*t)':s=44100:d=16",
+                "-filter_complex", "[0][1]amerge=inputs=2[ins];[3]pan=stereo|c0=0.9*c0|c1=0.5*c0[dr];[2]pan=stereo|c0=c0|c1=c0[vo];[ins][dr][vo]amix=inputs=3:normalize=0",
+                &p])
+            .status().unwrap();
+        assert!(st.success());
+        let info = sound_info(&p, &d).unwrap();
+        eprintln!("{info:?}");
+        let near = |t: f64| info.voice.iter().any(|v| (v[0] - t).abs() < 0.3);
+        assert!(near(2.0) && near(7.0) && near(12.0), "voice starts: {:?}", info.voice);
+        assert!(info.voice.iter().all(|v| !(v[0] > 5.4 && v[1] < 6.6)), "no voice found in the break: {:?}", info.voice);
+        assert!((info.bpm - 120.0).abs() < 4.0, "bpm {}", info.bpm);
+        let on_grid = info.beats.iter().filter(|b| ((*b * 2.0) - (*b * 2.0).round()).abs() < 0.08).count();
+        assert!(on_grid as f64 > info.beats.len() as f64 * 0.8, "beats {:?}", info.beats);
+    }
+}
+
+#[cfg(test)]
+mod sound_file {
+    /// VEDIT_SND=path cargo test sound_of_file -- --nocapture
+    #[test]
+    fn sound_of_file() {
+        let Ok(p) = std::env::var("VEDIT_SND") else { return };
+        let d = std::env::temp_dir().join("vedit-snd-file");
+        let i = super::sound_info(&p, &d).unwrap();
+        println!("bpm {:.1} mono {} voice parts {} beats {}", i.bpm, i.mono, i.voice.len(), i.beats.len());
+        for v in i.voice.iter().take(40) { println!("  {:.2}–{:.2}", v[0], v[1]); }
+    }
+}

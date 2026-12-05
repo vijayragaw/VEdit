@@ -1,10 +1,13 @@
+import { Dialogs } from '../ui/dialog';
+import { fxDef } from '../core/effects';
+import { BLENDS, Blend, Chroma, Crop, MASK_SHAPES, Mask, defaultChroma, defaultMask } from '../core/cutout';
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { Store } from '../core/store';
 import { Api } from '../core/tauri';
 import { Slider } from '../ui/ui';
 import { Icon } from '../ui/icons';
 import { ENTER_ANIMS, StyleEditor } from '../ui/style-editor';
-import { Corner, Effect, Fit, LyricStyle, TransKind, Transition, Visualizer, defaultEffect, defaultVisualizer, trackOf } from '../core/models';
+import { ASPECTS, Aspect, Clip, Corner, Effect, Fit, LyricStyle, TransKind, Transition, Visualizer, defaultEffect, defaultVisualizer, trackOf } from '../core/models';
 
 import { TGROUPS, TRANSITIONS, transId } from '../core/transitions';
 import { MotionEditor } from '../ui/motion-editor';
@@ -15,7 +18,7 @@ const parseT = (v: string): number | null => {
   return p.length === 2 ? p[0] * 60 + p[1] : p[0];
 };
 
-type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | 'project';
+type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 'text' | 'project';
 
 /** Right-hand panel: shows the settings of whatever is selected (clip, title, lyrics) in tabs. */
 @Component({
@@ -101,6 +104,18 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
           <p class="mute small">{{ c.loop ? 'This clip repeats, so its length stays the same.' : 'The clip keeps the same part of the file, so its length on the timeline changes.' }} Sound keeps its pitch.</p>
         }
         @case ('adjust') {
+          <label class="inl" title="Off: the clip shows without its filter and adjustments (they are kept)"><input type="checkbox" [checked]="!c.effect.off" (change)="fx('off', !$any($event.target).checked)" /> Colour grade on</label>
+          <div class="sec">Use this grade on other clips</div>
+          <div class="row wrap">
+            <button type="button" class="sm" (click)="applyGrade(c.id, 'all')" title="Every picture and video in the project gets this filter and these adjustments">All clips</button>
+            <button type="button" class="sm" (click)="applyGrade(c.id, 'track')" title="Every clip on this track gets this grade">Clips on this track</button>
+            <button type="button" class="sm" (click)="applyGrade(c.id, 'picked')" title="The clips you Ctrl+clicked on the timeline get this grade">Selected clips</button>
+          </div>
+          <div class="row wrap" style="margin-top:6px">
+            <button type="button" class="sm" (click)="store.copyGrade(c.id)" title="Keep this clip's grade to paste on other clips later">Copy grade</button>
+            <button type="button" class="sm" [disabled]="!store.gradeClip()" (click)="pasteGrade()" title="Put the copied grade on this clip (and the other Ctrl+clicked clips)">Paste grade</button>
+          </div>
+          <p class="mute small">Only the colour (filter, adjustments, darkness) is copied. Length, place, speed and transitions stay.</p>
           <div class="sec">Adjust</div>
           <div class="field">
             <ve-slider label="Brightness" [value]="c.effect.brightness" [min]="-0.6" [max]="0.6" [step]="0.01" [def]="0" [decimals]="2" (changed)="fx('brightness', $event)" />
@@ -137,6 +152,61 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
           <p class="mute small">The transition mixes this clip with the clip that ends where it starts on the same track; both keep playing. With no clip before it, it comes in from black. Tiles that show each one are in Transitions on the left, or click the round button between two clips.</p>
         }
         @case ('move') { <ve-motion-editor [item]="{ kind: 'clip', id: c.id }" /> }
+        @case ('cut') {
+          <div class="sec">Crop, turn, flip</div>
+          <label class="inl"><input type="checkbox" [checked]="c.crop?.on !== false" (change)="setCrop({on: $any($event.target).checked})" /> Crop on</label>
+          <div class="field">
+            <ve-slider label="Cut left" [value]="(c.crop?.l ?? 0) * 100" [min]="0" [max]="45" [def]="0" unit="%" (changed)="setCrop({l: $event / 100})" />
+            <ve-slider label="Cut right" [value]="(c.crop?.r ?? 0) * 100" [min]="0" [max]="45" [def]="0" unit="%" (changed)="setCrop({r: $event / 100})" />
+            <ve-slider label="Cut top" [value]="(c.crop?.t ?? 0) * 100" [min]="0" [max]="45" [def]="0" unit="%" (changed)="setCrop({t: $event / 100})" />
+            <ve-slider label="Cut bottom" [value]="(c.crop?.b ?? 0) * 100" [min]="0" [max]="45" [def]="0" unit="%" (changed)="setCrop({b: $event / 100})" />
+          </div>
+          <div class="row wrap">
+            <button type="button" class="sm" (click)="setC({rot: ((c.rot ?? 0) + 270) % 360})" title="Turn left 90°">⟲ 90°</button>
+            <button type="button" class="sm" (click)="setC({rot: ((c.rot ?? 0) + 90) % 360})" title="Turn right 90°">⟳ 90°</button>
+            <button type="button" class="sm" [class.on]="c.flipH" (click)="setC({flipH: !c.flipH})" title="Mirror left and right">⇋ Flip</button>
+            <button type="button" class="sm" [class.on]="c.flipV" (click)="setC({flipV: !c.flipV})" title="Upside down">⇵ Flip</button>
+            <button type="button" class="sm" (click)="setC({crop: null, rot: 0, flipH: false, flipV: false})">Reset</button>
+          </div>
+
+          <div class="sec">Mask (show only a shape)</div>
+          <label class="inl"><input type="checkbox" [checked]="!!c.mask && c.mask.on !== false" (change)="toggleMask($any($event.target).checked)" /> Mask on</label>
+          @if (c.mask; as mk) {
+            <div class="seg" style="margin:6px 0;flex-wrap:wrap">
+              @for (s of maskShapes; track s.id) { <button type="button" [class.on]="mk.shape === s.id" (click)="setMask({shape: s.id})">{{ s.name }}</button> }
+            </div>
+            <div class="field">
+              <ve-slider label="Width" [value]="mk.w * 100" [min]="5" [max]="150" [def]="60" unit="%" (changed)="setMask({w: $event / 100})" />
+              <ve-slider label="Height" [value]="mk.h * 100" [min]="5" [max]="150" [def]="60" unit="%" (changed)="setMask({h: $event / 100})" />
+              <ve-slider label="Left / right" [value]="mk.x * 100" [min]="0" [max]="100" [def]="50" unit="%" (changed)="setMask({x: $event / 100})" />
+              <ve-slider label="Up / down" [value]="mk.y * 100" [min]="0" [max]="100" [def]="50" unit="%" (changed)="setMask({y: $event / 100})" />
+              <ve-slider label="Soft edge" [value]="mk.feather * 100" [min]="0" [max]="30" [def]="5" unit="%" (changed)="setMask({feather: $event / 100})" />
+            </div>
+            <label class="inl"><input type="checkbox" [checked]="mk.invert" (change)="setMask({invert: $any($event.target).checked})" /> Invert (cut the shape out instead)</label>
+          }
+
+          <div class="sec">Green screen</div>
+          <label class="inl"><input type="checkbox" [checked]="!!c.key && c.key.on !== false" (change)="toggleKey($any($event.target).checked)" /> Remove a colour (green or blue background)</label>
+          @if (c.key; as k) {
+            <div class="field"><label>Colour</label><input type="color" [value]="k.color" (input)="setKey({color: $any($event.target).value})" aria-label="Colour to remove" /></div>
+            <div class="row wrap" style="margin-bottom:6px">
+              <button type="button" class="sm" (click)="setKey({color: '#00ff00'})">Green</button>
+              <button type="button" class="sm" (click)="setKey({color: '#0047bb'})">Blue</button>
+            </div>
+            <div class="field">
+              <ve-slider label="Strength" [value]="k.sim * 100" [min]="1" [max]="80" [def]="30" unit="%" (changed)="setKey({sim: $event / 100})" />
+              <ve-slider label="Soft edge" [value]="k.blend * 100" [min]="0" [max]="40" [def]="10" unit="%" (changed)="setKey({blend: $event / 100})" />
+            </div>
+            <p class="mute small">Raise Strength until the background is gone; Soft edge smooths hair and edges.</p>
+          }
+
+          <div class="sec">Blend with the clips below</div>
+          <label class="inl"><input type="checkbox" [checked]="!!c.blend && c.blend.on !== false" (change)="setBlend({on: $any($event.target).checked})" /> Blend on</label>
+          <select (change)="setBlend({mode: $any($event.target).value, on: true})" aria-label="Blend mode" style="margin-top:6px;width:100%">
+            @for (b of blends; track b.id) { <option [value]="b.id" [selected]="(c.blend?.mode ?? 'normal') === b.id" [title]="b.desc">{{ b.name }}</option> }
+          </select>
+          @if (blendDesc(c); as bd) { <p class="mute small">{{ bd }}</p> }
+        }
         @case ('audio') {
           @if (media()?.hasAudio) {
             <div class="sec">Sound</div>
@@ -195,6 +265,35 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
         <button type="button" class="danger" (click)="store.removeTitle(t.id)"><ve-icon name="trash" [size]="14" /> Delete</button>
       </div>
     } }
+    @case ('fx') { @if (fxItem(); as f) {
+      <label class="inl"><input type="checkbox" [checked]="f.on !== false" (change)="store.updateFx(f.id, {on: $any($event.target).checked})" /> Effect on</label>
+      <p class="mute small">{{ fxDesc(f.kind) }}</p>
+      @if (f.kind !== 'adjust') { <div class="field"><ve-slider label="Strength" [value]="(f.strength ?? 0.6) * 100" [min]="5" [max]="100" [def]="60" unit="%" (changed)="store.updateFx(f.id, {strength: $event / 100}, 'fxs')" /></div> }
+      @if (f.kind === 'pulse' || f.kind === 'flash' || f.kind === 'bright') {
+        <p class="mute small">{{ store.beatGrid() ? 'Follows the song: ' + Math.round(60 / store.beatGrid()!.period) + ' beats a minute.' : 'Add the song first: the beats come from the music.' }}</p>
+      }
+      @if (f.kind === 'adjust' && f.effect; as e) {
+        <div class="field">
+          <ve-slider label="Brightness" [value]="e.brightness" [min]="-0.6" [max]="0.6" [step]="0.01" [def]="0" [decimals]="2" (changed)="fxEff(f.id, {brightness: $event})" />
+          <ve-slider label="Contrast" [value]="e.contrast" [min]="0.4" [max]="2" [step]="0.01" [def]="1" [decimals]="2" (changed)="fxEff(f.id, {contrast: $event})" />
+          <ve-slider label="Colour" [value]="e.saturation" [min]="0" [max]="2.5" [step]="0.01" [def]="1" [decimals]="2" (changed)="fxEff(f.id, {saturation: $event})" />
+          <ve-slider label="Hue" [value]="e.hue" [min]="-180" [max]="180" [def]="0" unit="°" (changed)="fxEff(f.id, {hue: $event})" />
+          <ve-slider label="Blur" [value]="e.blur" [min]="0" [max]="20" [step]="0.5" [def]="0" [decimals]="1" (changed)="fxEff(f.id, {blur: $event})" />
+        </div>
+        <div class="row wrap">
+          <label class="inl"><input type="checkbox" [checked]="e.grayscale" (change)="fxEff(f.id, {grayscale: $any($event.target).checked})" /> Black & white</label>
+          <label class="inl"><input type="checkbox" [checked]="e.sepia" (change)="fxEff(f.id, {sepia: $any($event.target).checked})" /> Sepia</label>
+          <label class="inl"><input type="checkbox" [checked]="e.vignette" (change)="fxEff(f.id, {vignette: $any($event.target).checked})" /> Dark corners</label>
+        </div>
+      }
+      <div class="field"><label>From</label><input [value]="fmtT(f.start)" (change)="fxTime(f.id, 'start', $any($event.target).value)" aria-label="Start" /></div>
+      <div class="field"><label>To</label><input [value]="fmtT(f.end)" (change)="fxTime(f.id, 'end', $any($event.target).value)" aria-label="End" /></div>
+      <div class="row wrap">
+        <button type="button" class="sm" (click)="store.updateFx(f.id, {start: 0, end: Math.max(store.songEnd(), f.end)})" title="Make it last the whole song">Whole song</button>
+        <button type="button" class="sm danger" (click)="store.removeFx(f.id)">Remove effect</button>
+      </div>
+      <p class="mute small">Drag it on the Effects row of the timeline to move it; pull its ends to change how long it lasts.</p>
+    } }
     @case ('brand') {
       <p class="mute small" style="margin-top:0">Saved for every project. Drag the logo on the player to place it anywhere; pull a corner to resize it.</p>
       <div class="field"><label>Logo picture</label>
@@ -247,6 +346,19 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
       }
     } }
     @default {
+      @if (tab() !== 'project' && selLine(); as l) {
+        <div class="own">
+          <span>Selected line:</span>
+          <div class="seg">
+            <button type="button" [class.on]="!l.style" (click)="lineOwn(l.id, false)" title="This line looks and moves like the rest of its track">Same as track</button>
+            <button type="button" [class.on]="!!l.style" (click)="lineOwn(l.id, true)" title="This line gets its own look, animation and motion (e.g. for the chorus)">Own look</button>
+          </div>
+          @if (l.style && pickedLines().length > 1) {
+            <button type="button" class="sm" (click)="copyLine(l.id)" title="Give the other Ctrl+clicked lines this line's look, animation and motion">Copy to {{ pickedLines().length - 1 }} selected line(s)</button>
+          }
+        </div>
+        @if (l.style) { <p class="mute small" style="margin:0 0 8px">Changes below are for this line only.</p> }
+      }
       @switch (tab()) {
         @case ('text') {
           <div class="trks">
@@ -256,7 +368,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
             <button type="button" class="tk add" (click)="store.addLyricTrack()" title="Add a lyric track with its own position, look and animation">+ Track</button>
           </div>
           <p class="mute small" style="margin-top:0">Settings for every line on <b>{{ curTrack().name }}</b>. Drag a lyric on the player to move its track; pull a corner to resize.</p>
-          <ve-style-editor [s]="curTrack().style" kind="lyrics" part="text" (patch)="setStyle($event)" />
+          <ve-style-editor [s]="editStyle()" kind="lyrics" part="text" (patch)="setStyle($event)" />
         }
         @case ('anim') {
           <div class="trks">
@@ -264,7 +376,8 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
               <button type="button" class="tk" [class.on]="tr.id === curTrack().id" (click)="store.curTrack.set(tr.id)">{{ tr.name }}</button>
             }
           </div>
-          <ve-style-editor [s]="curTrack().style" kind="lyrics" part="anim" (patch)="setStyle($event)" />
+          <ve-style-editor [s]="editStyle()" kind="lyrics" part="anim" (patch)="setStyle($event)" />
+          <div class="row wrap" style="margin-top:8px"><button type="button" class="sm" (click)="lookToAll()" title="Every lyric track gets this track's look, animation and motion (each keeps its place on screen)">Use for all tracks</button></div>
         }
         @case ('move') {
           <div class="trks">
@@ -273,13 +386,13 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
             }
           </div>
           <p class="mute small" style="margin-top:0">Motion for every line on <b>{{ curTrack().name }}</b>. Keyframe times count from the start of each line, so every line moves the same way.</p>
-          <ve-motion-editor [item]="{ kind: 'track', id: curTrack().id }" [inOut]="false" />
+          @if (selLine()?.motion) { <ve-motion-editor [item]="{ kind: 'line', id: selLine()!.id }" [inOut]="false" /> }
+          @else { <ve-motion-editor [item]="{ kind: 'track', id: curTrack().id }" [inOut]="false" /> }
         }
         @case ('project') {
           <div class="sec">Video shape</div>
           <div class="seg">
-            <button type="button" [class.on]="store.doc().aspect === '16:9'" (click)="setAspect('16:9')" title="YouTube, TV, computer">Wide 16:9</button>
-            <button type="button" [class.on]="store.doc().aspect === '9:16'" (click)="setAspect('9:16')" title="Shorts, Reels, WhatsApp Status">Tall 9:16</button>
+            @for (a of aspects; track a.v) { <button type="button" [class.on]="store.doc().aspect === a.v" (click)="setAspect(a.v)" [title]="a.t">{{ a.l }}</button> }
           </div>
           <div class="sec">Intro and end cards</div>
           @for (k of cardKeys; track k) {
@@ -342,6 +455,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
     .card{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;display:grid;gap:6px;background:var(--bg2)}
     .inl{display:flex;gap:6px;align-items:center}
     .trk{display:flex;gap:8px;align-items:center;padding:3px 0}.nm{flex:1}
+    .own{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--acbg);border-radius:8px;padding:6px 8px;margin-bottom:8px;font-size:12px}
     .trks{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
     .tk{padding:3px 10px;font-size:12px;border-radius:99px}
     .tk.on{background:var(--acbg);border-color:var(--ac);color:var(--ac2)}
@@ -352,6 +466,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'anim' | 'move' | 'audio' | 'text' | '
   `],
 })
 export class Inspector {
+  dialogs = inject(Dialogs);
   store = inject(Store);
   f = fmt;
   fits: { v: Fit; l: string; t: string }[] = [
@@ -386,8 +501,9 @@ export class Inspector {
     return { key: k, c, which, st: c[which] };
   });
   b = computed(() => this.store.branding());
-  mode = computed<'clip' | 'title' | 'lyrics' | 'brand' | 'card'>(() => {
+  mode = computed<'clip' | 'title' | 'lyrics' | 'brand' | 'card' | 'fx'>(() => {
     const s = this.store.selection();
+    if (s?.type === 'fx' && this.fxItem()) return 'fx';
     return this.c() ? 'clip' : this.t() ? 'title' : s?.type === 'brand' ? 'brand' : s?.type === 'card' ? 'card' : 'lyrics';
   });
   tabs = computed<{ id: Tab; l: string; icon: string }[]>(() => {
@@ -397,13 +513,14 @@ export class Inspector {
       if (k === 'audio') return [{ id: 'audio', l: 'Audio', icon: 'audio' }, { id: 'speed', l: 'Speed', icon: 'speed' }, { id: 'video', l: 'Basic', icon: 'details' }];
       const out: { id: Tab; l: string; icon: string }[] = [{ id: 'video', l: 'Video', icon: 'video' }];
       if (k === 'video') out.push({ id: 'speed', l: 'Speed', icon: 'speed' });
-      out.push({ id: 'adjust', l: 'Adjust', icon: 'adjust' }, { id: 'anim', l: 'Transition', icon: 'transition' }, { id: 'move', l: 'Motion', icon: 'move' });
+      out.push({ id: 'adjust', l: 'Adjust', icon: 'adjust' }, { id: 'cut', l: 'Cut out', icon: 'crop' }, { id: 'anim', l: 'Transition', icon: 'transition' }, { id: 'move', l: 'Motion', icon: 'move' });
       if (k === 'video') out.push({ id: 'audio', l: 'Audio', icon: 'audio' });
       return out;
     }
     if (m === 'title') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'move', l: 'Motion', icon: 'move' }];
     if (m === 'card') return [{ id: 'text', l: 'Text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }];
     if (m === 'brand') return [{ id: 'text', l: 'Logo', icon: 'image' }];
+    if (m === 'fx') return [{ id: 'text', l: 'Effect', icon: 'sparkle' }];
     return [{ id: 'text', l: 'Lyrics text', icon: 'text' }, { id: 'anim', l: 'Animation', icon: 'anim' }, { id: 'move', l: 'Motion', icon: 'move' }, { id: 'project', l: 'Project', icon: 'details' }];
   });
   headTitle = computed(() => {
@@ -411,6 +528,7 @@ export class Inspector {
     if (m === 'clip') return this.media()?.name ?? 'Clip';
     if (m === 'title') return this.t()!.kind === 'sticker' ? 'Sticker' : 'Text: ' + this.t()!.text;
     if (m === 'brand') return 'Logo and channel name';
+    if (m === 'fx') return 'Effect: ' + (fxDef(this.fxItem()!.kind)?.name ?? '');
     if (m === 'card') return this.card()?.key === 'outro' ? 'End card' : 'Intro card';
     return 'Lyrics and project';
   });
@@ -470,7 +588,54 @@ export class Inspector {
     });
     this.store.notify(tr.name + ' now uses this look');
   }
-  setStyle(p: Partial<LyricStyle>) { this.store.setTrackStyle(this.curTrack().id, p); }
+  maskShapes = MASK_SHAPES; blends = BLENDS;
+  fxItem = computed(() => { const s = this.store.selection(); return s?.type === 'fx' ? (this.store.doc().fx ?? []).find((f) => f.id === s.id) ?? null : null; });
+  fxDesc(k: string) { return fxDef(k)?.desc ?? ''; }
+  fxEff(id: string, p: Partial<Effect>) { const f = this.fxItem(); if (f?.effect) this.store.updateFx(id, { effect: { ...f.effect, ...p } }, 'fxe' + Object.keys(p)[0]); }
+  fmtT(t: number) { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(2).padStart(5, '0')}`; }
+  fxTime(id: string, k: 'start' | 'end', v: string) {
+    const x = parseT(v); const f = this.fxItem(); if (x == null || !f) return;
+    if (k === 'start') this.store.updateFx(id, { start: Math.max(0, Math.min(x, f.end - 0.2)) }); else this.store.updateFx(id, { end: Math.max(x, f.start + 0.2) });
+  }
+  private editC(fn: (x: Clip) => void, key?: string) { const c = this.c(); if (c) this.store.update((d) => { const x = d.clips.find((y) => y.id === c.id); if (x) fn(x); }, key); }
+  setC(p: Partial<Clip>) { this.editC((x) => Object.assign(x, p)); }
+  setCrop(p: Partial<Crop>) { this.editC((x) => { x.crop = { l: 0, t: 0, r: 0, b: 0, on: true, ...x.crop, ...p }; }, 'crop' + Object.keys(p)[0]); }
+  toggleMask(on: boolean) { this.editC((x) => { x.mask = x.mask ? { ...x.mask, on } : on ? defaultMask() : null; }); }
+  setMask(p: Partial<Mask>) { this.editC((x) => { if (x.mask) Object.assign(x.mask, p); }, 'mask' + Object.keys(p)[0]); }
+  toggleKey(on: boolean) { this.editC((x) => { x.key = x.key ? { ...x.key, on } : on ? defaultChroma() : null; }); }
+  setKey(p: Partial<Chroma>) { this.editC((x) => { if (x.key) Object.assign(x.key, p); }, 'key' + Object.keys(p)[0]); }
+  setBlend(p: { mode?: Blend; on?: boolean }) { this.editC((x) => { x.blend = { mode: 'screen', on: true, ...x.blend, ...p }; }); }
+  blendDesc(c: Clip) { return BLENDS.find((b) => b.id === (c.blend?.mode ?? 'normal'))?.desc; }
+  async applyGrade(id: string, scope: 'all' | 'track' | 'picked') {
+    const c = this.store.clip(id); if (!c) return;
+    const ids = this.store.gradeTargets(id, scope).filter((x) => x !== id);
+    if (!ids.length) { this.store.notify(scope === 'picked' ? 'Ctrl+click other clips on the timeline first.' : 'There are no other clips to grade.'); return; }
+    if (scope !== 'picked' && !(await this.dialogs.confirm('Use this grade on ' + ids.length + ' clip(s)?', `Their filter, adjustments and darkness are replaced with this clip's. Ctrl+Z undoes it.`, 'Apply grade', false))) return;
+    const n = this.store.setGrade(ids, { effect: c.effect, darkness: c.darkness ?? 0 });
+    this.store.notify(`Grade put on ${n} clip(s)`);
+  }
+  pasteGrade() {
+    const g = this.store.gradeClip(), s = this.store.selectedClip(); if (!g || !s) return;
+    const ids = [s.id, ...this.store.picked().filter((p) => p.type === 'clip').map((p) => p.id)];
+    const n = this.store.setGrade([...new Set(ids)], g);
+    this.store.notify(`Grade pasted on ${n} clip(s)`);
+  }
+  /** the lyric line selected on the timeline or player, if any */
+  selLine = computed(() => { const s = this.store.selection(); return s?.type === 'lyric' ? this.store.doc().lyrics.find((l) => l.id === s.id) ?? null : null; });
+  editStyle = computed(() => this.selLine()?.style ?? this.curTrack().style);
+  setStyle(p: Partial<LyricStyle>) {
+    const l = this.selLine();
+    if (l?.style) this.store.setLineStyle(l.id, p); else this.store.setTrackStyle(this.curTrack().id, p);
+  }
+  pickedLines() { return this.store.picked().filter((p) => p.type === 'lyric').map((p) => p.id); }
+  lineOwn(id: string, own: boolean) { this.store.setLineOwn(id, own); }
+  copyLine(id: string) { const ids = this.pickedLines(); this.store.copyLineLook(id, ids); this.store.notify(`Copied to ${ids.length - 1} line(s)`); }
+  async lookToAll() {
+    const tr = this.curTrack();
+    if (this.store.doc().lyricTracks.length < 2) { this.store.notify('There is only one lyric track.'); return; }
+    if (!(await this.dialogs.confirm('Use for all tracks?', `Every lyric track gets the look, animation and motion of ${tr.name}. Each keeps its place on the screen. Lines with their own look keep theirs.`, 'Use for all tracks', false))) return;
+    this.store.trackLookToAll(tr.id);
+  }
   editCard(k: 'intro' | 'outro') { this.store.selection.set({ type: 'card', id: k + ':t' }); }
   pickCardPart(w: 't' | 's') { const cd = this.card(); if (cd) this.store.selection.set({ type: 'card', id: cd.key + ':' + w }); }
   toggleVis(on: boolean) { this.store.update((d) => { d.visualizer = on ? defaultVisualizer() : null; }); }
@@ -483,6 +648,7 @@ export class Inspector {
     this.store.update((d) => { Object.assign(d.cards[k], p); }, 'card' + k + Object.keys(p).join());
   }
   setFade(v: number) { this.store.update((d) => { d.globalFade = v; }, 'gf'); }
-  setAspect(v: '16:9' | '9:16') { this.store.update((d) => { d.aspect = v; }); }
+  aspects = ASPECTS;
+  setAspect(v: Aspect) { this.store.update((d) => { d.aspect = v; }); }
   async pickLogo() { const p = await Api.pickImage(); if (p) this.store.setBranding({ logoPath: p }); }
 }

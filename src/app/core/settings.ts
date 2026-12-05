@@ -21,6 +21,8 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'back5', label: 'Back 5 seconds', keys: 'Shift+ArrowLeft', group: 'Play' },
   { id: 'fwd5', label: 'Forward 5 seconds', keys: 'Shift+ArrowRight', group: 'Play' },
   { id: 'home', label: 'Go to start', keys: 'Home', group: 'Play' },
+  { id: 'nextVoice', label: 'Go to where singing starts next', keys: ']', group: 'Play' },
+  { id: 'prevVoice', label: 'Go back to where singing started', keys: '[', group: 'Play' },
   { id: 'full', label: 'Full-screen preview on or off', keys: 'F', group: 'Play' },
   { id: 'end', label: 'Go to end', keys: 'End', group: 'Play' },
   { id: 'split', label: 'Split at playhead', keys: 'S', group: 'Edit' },
@@ -76,6 +78,10 @@ export class Settings {
   readonly hoverHelp = signal(true);
   /** new pictures fill the gap to the next clip (or to the end of the song) */
   readonly autoFill = signal(false);
+  /** voice shading on songs (and snapping to where singing starts) */
+  readonly voiceShow = signal(true);
+  /** beat marks (and snapping to beats) */
+  readonly beatShow = signal(true);
   readonly keys = signal<Record<string, string>>({});
 
   constructor() {
@@ -85,12 +91,14 @@ export class Settings {
       this.large.set(!!s.large);
       this.hoverHelp.set(s.hoverHelp !== false);
       this.autoFill.set(!!s.autoFill);
+      this.voiceShow.set(s.voiceShow !== false);
+      this.beatShow.set(s.beatShow !== false);
       if (s.keys && typeof s.keys === 'object') this.keys.set(s.keys);
     } catch { /* first run */ }
     this.apply();
   }
   private save() {
-    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), autoFill: this.autoFill(), keys: this.keys() }));
+    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), autoFill: this.autoFill(), voiceShow: this.voiceShow(), beatShow: this.beatShow(), keys: this.keys() }));
     this.apply();
   }
   apply() {
@@ -102,6 +110,8 @@ export class Settings {
   setLarge(v: boolean) { this.large.set(v); this.save(); }
   setHoverHelp(v: boolean) { this.hoverHelp.set(v); this.save(); }
   setAutoFill(v: boolean) { this.autoFill.set(v); this.save(); }
+  setVoiceShow(v: boolean) { this.voiceShow.set(v); this.save(); }
+  setBeatShow(v: boolean) { this.beatShow.set(v); this.save(); }
 
   keyOf(id: string): string { return this.keys()[id] ?? SHORTCUTS.find((s) => s.id === id)?.keys ?? ''; }
   /** The action bound to a key press, or ''. */

@@ -18,7 +18,9 @@ import { Api, JobView } from '../core/tauri';
     <select [value]="s().shape" (change)="ex.set({shape: $any($event.target).value})" aria-label="Shape">
       <option value="project" [selected]="s().shape === 'project'">Same as project ({{ store.doc().aspect }})</option>
       <option value="wide" [selected]="s().shape === 'wide'">Wide 16:9 (YouTube, TV, computer)</option>
-      <option value="tall" [selected]="s().shape === 'tall'">Tall 9:16 (phone)</option></select></div>
+      <option value="tall" [selected]="s().shape === 'tall'">Tall 9:16 (phone)</option>
+      <option value="square" [selected]="s().shape === 'square'">Square 1:1 (Instagram, Facebook)</option>
+      <option value="portrait" [selected]="s().shape === 'portrait'">Portrait 4:5 (Instagram feed)</option></select></div>
   <div class="field"><label>Resolution</label>
     <select [value]="s().res" (change)="ex.set({res: $any(+$any($event.target).value)})" aria-label="Resolution">
       <option value="720" [selected]="s().res === 720">720p</option><option value="1080" [selected]="s().res === 1080">1080p</option>

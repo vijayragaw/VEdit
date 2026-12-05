@@ -26,6 +26,13 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Full-screen preview (F): only the video, as it will export; controls appear on mouse move
 - Drag files from the media library onto any track (drop line shows where); Fill to next clip / Stretch to end of song; option for new pictures to fill the gap
 - Text width and height can be stretched (side handles on the player, or Width / Height sliders); lyric tracks have Motion too (keyframes and loops)
+- Effects layer (Effects tool, key 8): 23 effects over the video for a stretch of time — adjustment layer, black & white, colour cycle, dark corners, dreamy glow, shake, beat zoom pulse / flash / brightness, glitch, RGB split, VHS, film grain, old film, pixelate, mirror, cinema bars, light leaks, snow, petals, hearts, sparkles, rain, bokeh
+- Cut out tab: crop, turn 90°, flip; shape masks (circle, rectangle, heart, star, diamond, soft edge, invert); green screen; blend modes (screen, add, overlay, multiply…)
+- Voice and beats (no AI): singing shaded on the music, lyric lines snap to where singing starts, [ and ] jump there, Auto-place lines; beat marks on the ruler, cuts snap to beats
+- Lyric lines: same look as the track, or their own look, animation and motion (e.g. the chorus); Use for all tracks
+- Colour grade to all clips / this track / selected clips, Copy and Paste grade
+- Lock any track; warning windows before New, Open, closing with unsaved work, deleting tracks or media, and big replace actions
+- Project shapes 16:9, 9:16, 1:1, 4:5; every feature has an on/off switch
 - Transparent PNG overlays stay see-through in the export
 - Music visualizer: bars or a wave that move with the song, any colour, size and place
 - Text and stickers on the video (Text row on the timeline), 12 text styles; each line of a text can appear at its own time with its own animation
@@ -48,7 +55,7 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Projects `.vedit`, autosave every 2 s, crash recovery, media relinking
 
 ## Shortcuts
-Press ? in the app to see them all and change any of them. Defaults: Space play/pause · F full screen · K keyframe · S split · L repeat · T add text · Delete remove · Ctrl+C/V copy/paste · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s), or move the selected item on the player
+Press ? in the app to see them all and change any of them. Defaults: Space play/pause · F full screen · K keyframe · [ ] singing starts · S split · L repeat · T add text · Delete remove · Ctrl+C/V copy/paste · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s), or move the selected item on the player
 
 ## Known limits
 - Tested: UI in a browser harness; render pipeline against real FFmpeg (Linux). Not yet run: the Tauri window and installer on Windows.

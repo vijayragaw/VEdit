@@ -50,6 +50,7 @@
         @case ('stickers') { <ve-sticker-gallery /> }
         @case ('filters') { <ve-filter-gallery /> }
         @case ('transitions') { <ve-transition-gallery /> }
+        @case ('effects') { <ve-fx-gallery /> }
         @case ('shorts') { <ve-shorts /> }
       }
     </div>
@@ -86,3 +87,5 @@
 @if (store.mediaDrag(); as md) {
   <div class="dragghost" [style.left.px]="md.x + 14" [style.top.px]="md.y + 10">{{ md.kind === 'audio' ? '♪' : md.kind === 'image' ? '▣' : '▶' }} {{ md.name }}</div>
 }
+
+<ve-dialog-host />

@@ -63,6 +63,22 @@ async function mockProbe(path: string): Promise<any> {
   return { ...base, kind: isAudio ? 'audio' : 'video', duration: el.duration, width: v.videoWidth || 0, height: v.videoHeight || 0, fps: 30, hasAudio };
 }
 
+export interface SoundInfo { voice: [number, number][]; beats: number[]; bpm: number; mono: boolean }
+/** Browser preview: a rough guess from the loudness (the app does the real analysis). */
+async function mockSound(path: string): Promise<SoundInfo> {
+  const b64 = await mockWaveform(path);
+  const p = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const voice: [number, number][] = [];
+  let a = -1;
+  for (let i = 0; i < p.length; i += 5) {
+    const loud = p[i] > 140;
+    if (loud && a < 0) a = i / 100;
+    if (!loud && a >= 0) { if (i / 100 - a > 0.35) voice.push([a, i / 100]); a = -1; }
+  }
+  const beats: number[] = [];
+  for (let t = 0; t < p.length / 100; t += 0.5) beats.push(+t.toFixed(2));
+  return { voice, beats, bpm: 120, mono: false };
+}
 async function mockWaveform(path: string): Promise<string> {
   const m = mockFiles.get(path);
   if (!m) throw new Error('missing');
@@ -117,6 +133,11 @@ export const Api = {
   },
   async thumbnail(path: string, kind: string, duration: number): Promise<string> {
     return isTauri() ? tInvoke('make_thumbnail', { path, kind, duration }) : mockThumb(path, kind);
+  },
+  /** Where someone sings and where the beats are in a song (no AI). */
+  async soundInfo(path: string): Promise<SoundInfo> {
+    if (isTauri()) return tInvoke('sound_info', { path });
+    return mockSound(path);
   },
   async waveform(path: string): Promise<Uint8Array> {
     const b64: string = isTauri() ? await tInvoke('get_waveform', { path }) : await mockWaveform(path);

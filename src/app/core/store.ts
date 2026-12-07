@@ -6,7 +6,7 @@ import { isSeeThrough } from './pathutil';
 import { keysAt } from './motion';
 import { Injectable, computed, signal } from '@angular/core';
 import { Api, SoundInfo } from './tauri';
-import { dirname, join, relative, resolve } from './pathutil';
+import { basename, dirname, join, relative, resolve } from './pathutil';
 import {
   Branding, Clip, Effect, EnterAnim, Lyric, LyricStyle, LyricTrack, MediaItem, Project, Selection, Short, Title, Track, defaultBranding, defaultEffect,
   defaultTitleStyle, migrateProject, newProject, trackOf, uid,
@@ -25,7 +25,11 @@ export class Store {
   readonly dirty = signal(false);
   readonly selection = signal<Selection>(null);
   /** Extra items picked with Ctrl+click (the main pick stays in `selection`). */
-  readonly multi = signal<{ type: 'clip' | 'title' | 'lyric'; id: string }[]>([]);
+  readonly multi = signal<{ type: 'clip' | 'title' | 'lyric' | 'fx'; id: string }[]>([]);
+  /** where the last click was: arrow keys nudge in time on the timeline, move on the player */
+  readonly focusArea = signal<'timeline' | 'player'>('player');
+  /** asks the timeline to zoom (fit / sel) from a shortcut */
+  readonly tlCmd = signal<{ k: 'fit' | 'sel'; n: number } | null>(null);
   /** Lyric track whose look the right panel edits. */
   readonly curTrack = signal('L1');
   /** Part of an audio clip picked on its waveform (timeline seconds). */
@@ -176,6 +180,11 @@ export class Store {
 
   private past: string[] = [];
   private future: string[] = [];
+  /** what each step in past / future changed (for the undo list) */
+  private pastL: string[] = [];
+  private futureL: string[] = [];
+  /** undo list, newest first (last 50) */
+  readonly history = signal<string[]>([]);
   private gesture = false;
   private gestureStarted = false;
   private lastKey = '';
@@ -234,20 +243,23 @@ export class Store {
       this.notify(`${blocked} is locked. Click its 🔒 to unlock it.`);
       return;
     }
+    let pushed = false;
     if (this.gesture) {
-      if (!this.gestureStarted) { this.pushHistory(cur); this.gestureStarted = true; }
+      if (!this.gestureStarted) { this.pushHistory(cur); this.gestureStarted = true; pushed = true; }
     } else if (!coalesce) {
-      this.pushHistory(cur);
+      this.pushHistory(cur); pushed = true;
     }
     this.doc.set(next);
+    if (pushed) { this.pastL[this.pastL.length - 1] = describeChange(cur, next); this.history.set(this.pastL.slice(-50).reverse()); }
     this.lastKey = key;
     this.lastTime = now;
     this.markDirty();
   }
   private pushHistory(d: Project) {
     this.past.push(JSON.stringify(d));
-    if (this.past.length > 120) this.past.shift();
-    this.future = [];
+    this.pastL.push('Change');
+    if (this.past.length > 120) { this.past.shift(); this.pastL.shift(); }
+    this.future = []; this.futureL = [];
     this.canUndo.set(true);
     this.canRedo.set(false);
   }
@@ -257,6 +269,7 @@ export class Store {
   undo() {
     const prev = this.past.pop();
     if (!prev) return;
+    this.futureL.push(this.pastL.pop() ?? 'Change');
     this.future.push(JSON.stringify(this.doc()));
     this.doc.set(JSON.parse(prev));
     this.afterHistory();
@@ -264,11 +277,15 @@ export class Store {
   redo() {
     const nxt = this.future.pop();
     if (!nxt) return;
+    this.pastL.push(this.futureL.pop() ?? 'Change');
     this.past.push(JSON.stringify(this.doc()));
     this.doc.set(JSON.parse(nxt));
     this.afterHistory();
   }
+  /** Undo list: go back to just before step i (0 = the newest change). */
+  undoTo(i: number) { for (let k = 0; k <= i; k++) this.undo(); }
   private afterHistory() {
+    this.history.set(this.pastL.slice(-50).reverse());
     this.canUndo.set(this.past.length > 0);
     this.canRedo.set(this.future.length > 0);
     const s = this.selection();
@@ -437,7 +454,79 @@ export class Store {
       this.update((d) => { const x = d.media.find((y) => y.id === id)!; Object.assign(x, info, { id, missing: false, relPath: undefined }); });
       const nm = this.media(id)!;
       this.loadThumb(nm); this.peaks.delete(id); this.ensurePeaks(nm);
+      // other missing files are often in the same folder
+      const left = this.doc().media.filter((x) => x.missing);
+      if (left.length) {
+        const dir = dirname(p), tries = left.map((x) => join(dir, basename(x.path)));
+        const ok = await Api.filesExist(tries);
+        const n = await this.relinkFound(left.map((x, i) => [x.id, ok[i] ? tries[i] : ''] as [string, string]));
+        if (n) this.notify(`Also found ${n} other missing file${n > 1 ? 's' : ''} in that folder.`);
+      }
     } catch (e) { this.notify('Could not use that file: ' + (e instanceof Error ? e.message : e), 'error'); }
+  }
+  /** Points missing media at the paths found (empty path = not found). Returns how many were fixed. */
+  private async relinkFound(pairs: [string, string][]): Promise<number> {
+    let n = 0;
+    for (const [id, p] of pairs) {
+      if (!p) continue;
+      try {
+        const info = await Api.probe(p);
+        this.update((d) => { const x = d.media.find((y) => y.id === id); if (x) Object.assign(x, info, { id, missing: false, relPath: undefined }); });
+        const m = this.media(id)!; this.loadThumb(m); this.peaks.delete(id); this.ensurePeaks(m);
+        n++;
+      } catch { /* not usable: stays missing */ }
+    }
+    return n;
+  }
+  /** Find missing files: pick a folder, V Edit looks for them by name inside it and its subfolders. */
+  async findMissing() {
+    const miss = this.doc().media.filter((m) => m.missing);
+    if (!miss.length) { this.notify('No files are missing.'); return; }
+    const dir = await Api.pickFolder();
+    if (!dir) return;
+    this.notify(`Looking for ${miss.length} file(s)…`);
+    const found = await Api.findFiles(dir, miss.map((m) => basename(m.path)));
+    const n = await this.relinkFound(miss.map((m, i) => [m.id, found[i]]));
+    const left = miss.length - n;
+    this.notify(n ? `Found ${n} file(s).` + (left ? ` ${left} still missing.` : ' Nothing is missing now.') : 'None of the missing files are in that folder.', left && !n ? 'error' : undefined);
+  }
+  /** Collect project: copies the project, its media and its own fonts into one folder (to move or back up). */
+  async collect() {
+    const d0 = this.doc();
+    const miss = d0.media.filter((m) => m.missing).length;
+    if (miss && !(await this.dialogs.confirm('Some files are missing', `${miss} media file(s) cannot be found and will not be copied. Collect the rest?`, 'Collect the rest', false))) return;
+    const dir = await Api.pickFolder();
+    if (!dir) return;
+    const name = (d0.name || 'project').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'project';
+    const root = join(dir, name + ' (collected)');
+    const d = structuredClone(d0);
+    const taken = new Set<string>();
+    const dest = (sub: string, p: string) => {
+      let b = basename(p), i = 1;
+      const dot = b.lastIndexOf('.'), stem = dot > 0 ? b.slice(0, dot) : b, ext = dot > 0 ? b.slice(dot) : '';
+      while (taken.has((sub + '/' + b).toLowerCase())) b = `${stem} (${++i})${ext}`;
+      taken.add((sub + '/' + b).toLowerCase());
+      return join(join(root, sub), b);
+    };
+    const jobs: [string, string, (p: string) => void][] = [];
+    for (const m of d.media) if (!m.missing) { const t = dest('media', m.path); jobs.push([m.path, t, (p) => { m.path = p; }]); }
+    for (const f of d.customFonts ?? []) { const t = dest('fonts', f.path); jobs.push([f.path, t, (p) => { f.path = p; }]); }
+    try {
+      for (let i = 0; i < jobs.length; i++) {
+        const [a, b, set] = jobs[i];
+        this.notify(`Copying ${i + 1} of ${jobs.length}: ${basename(a)}`);
+        await Api.copyFile(a, b);
+        set(b);
+      }
+      const pp = join(root, name + '.vedit');
+      const keep = this.doc();
+      this.doc.set(d);
+      const json = this.serialize(pp);
+      this.doc.set(keep);
+      await Api.saveProject(pp, json);
+      this.notify(`Collected ${jobs.length} file(s) into "${root}". Open ${name}.vedit from there.`);
+      Api.reveal(pp);
+    } catch (e) { this.notify('Collect stopped: ' + (e instanceof Error ? e.message : e), 'error'); }
   }
   async removeMedia(id: string) {
     const n = this.doc().clips.filter((c) => c.mediaId === id).length;
@@ -786,12 +875,62 @@ export class Store {
     this.notify(`Volume set to ${Math.round(vol * 100)}% (loudest point just below full)`);
   }
 
+  /* ------------------------------- timeline rows: hide, views, order ------------------------------- */
+  /** every row id in screen order: shorts, text, lyric tracks, effects, video and audio tracks */
+  rowIds(): string[] { const d = this.doc(); return ['shorts', 'text', ...d.lyricTracks.map((t) => t.id), 'fx', ...d.tracks.map((t) => t.id)]; }
+  isHidden(id: string) { return (this.doc().hidden ?? []).includes(id); }
+  toggleHidden(id: string) {
+    this.update((d) => { const h = new Set(d.hidden ?? []); h.has(id) ? h.delete(id) : h.add(id); d.hidden = [...h]; }, 'view');
+  }
+  setHidden(list: string[]) { this.update((d) => { d.hidden = [...list]; }, 'view'); }
+  /** Lyrics focus: only lyric rows and the music stay open. */
+  lyricsFocus() {
+    const d = this.doc();
+    this.setHidden(['shorts', 'text', 'fx', ...d.tracks.filter((t) => t.kind === 'video').map((t) => t.id)]);
+    this.notify('Lyrics focus: video, text and effects rows are folded. They still play and export.');
+  }
+  async saveView() {
+    const d = this.doc();
+    const name = await this.dialogs.prompt('Save this view', 'Which rows are folded is kept under this name.', 'View ' + ((d.views?.length ?? 0) + 1), 'Save');
+    if (!name) return;
+    this.update((x) => { x.views = [...(x.views ?? []).filter((v) => v.name !== name), { name, hidden: [...(x.hidden ?? [])] }]; });
+  }
+  removeView(name: string) { this.update((d) => { d.views = (d.views ?? []).filter((v) => v.name !== name); }); }
+  /** Moves a track up (-1) or down (+1) among tracks of its kind. For video tracks this is the layer order. */
+  moveTrack(id: string, dir: -1 | 1) {
+    const d0 = this.doc();
+    const isLyric = d0.lyricTracks.some((t) => t.id === id);
+    this.update((d) => {
+      const list: { id: string; kind?: string }[] = isLyric ? d.lyricTracks : d.tracks;
+      const i = list.findIndex((t) => t.id === id);
+      if (i < 0) return;
+      const kind = list[i].kind;
+      let j = i + dir;
+      while (j >= 0 && j < list.length && list[j].kind !== kind) j += dir;
+      if (j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+    });
+  }
+  /** Puts a track where another one is (drag in the header). */
+  moveTrackTo(id: string, target: string) {
+    const d0 = this.doc();
+    const isLyric = d0.lyricTracks.some((t) => t.id === id);
+    const list0: { id: string; kind?: string }[] = isLyric ? d0.lyricTracks : d0.tracks;
+    const a = list0.findIndex((t) => t.id === id), b = list0.findIndex((t) => t.id === target);
+    if (a < 0 || b < 0 || a === b || list0[a].kind !== list0[b].kind) return;
+    this.update((d) => {
+      const list: { id: string }[] = isLyric ? d.lyricTracks : d.tracks;
+      const [x] = list.splice(a, 1);
+      list.splice(b, 0, x);
+    });
+  }
+
   /* ------------------------------- multi-select, copy, paste ------------------------------- */
-  toggleMulti(type: 'clip' | 'title' | 'lyric', id: string) {
+  toggleMulti(type: 'clip' | 'title' | 'lyric' | 'fx', id: string) {
     const m = this.multi(), s = this.selection();
     if (s && s.id === id) { this.selection.set(m.length ? m[m.length - 1] : null); this.multi.set(m.slice(0, -1)); return; }
     if (m.some((x) => x.id === id)) { this.multi.set(m.filter((x) => x.id !== id)); return; }
-    if (s && (s.type === 'clip' || s.type === 'title' || s.type === 'lyric')) this.multi.set([...m, s as { type: 'clip' | 'title' | 'lyric'; id: string }]);
+    if (s && (s.type === 'clip' || s.type === 'title' || s.type === 'lyric' || s.type === 'fx')) this.multi.set([...m, s as { type: 'clip' | 'title' | 'lyric' | 'fx'; id: string }]);
     this.selection.set({ type, id });
   }
   /** Everything picked: the main pick plus Ctrl+click picks. */
@@ -805,6 +944,7 @@ export class Store {
     const ids = new Set(this.picked().map((x) => x.id));
     if (!ids.size) return;
     this.update((d) => {
+      d.fx = (d.fx ?? []).filter((f) => !ids.has(f.id));
       d.clips = d.clips.filter((c) => !ids.has(c.id));
       d.titles = d.titles.filter((t) => !ids.has(t.id));
       d.lyrics = d.lyrics.filter((l) => !ids.has(l.id));
@@ -812,12 +952,113 @@ export class Store {
     });
     this.selection.set(null); this.multi.set([]);
   }
-  /** Moves every picked clip and title by dt seconds (used while dragging several). */
-  movePicked(dt: number, base: Map<string, number>) {
+  /** Where the picked items start (locked ones are left out), for moving them together. */
+  pickBase(): PickBase {
+    const d = this.doc(), ids = new Set(this.picked().map((x) => x.id));
+    const b: PickBase = { clips: {}, titles: {}, lyrics: {}, fx: {} };
+    for (const c of d.clips) if (ids.has(c.id) && !this.lockedName('clip', c.id)) b.clips[c.id] = [c.start, c.length, c.track];
+    if (!d.textLocked) for (const t of d.titles) if (ids.has(t.id)) b.titles[t.id] = [t.start, t.end];
+    for (const l of d.lyrics) if (ids.has(l.id) && l.start != null && !this.lockedName('lyric', l.id)) b.lyrics[l.id] = { start: l.start, end: l.end ?? null, words: l.words ?? null, segStarts: l.segStarts ?? null };
+    if (!d.fxLocked) for (const f of d.fx ?? []) if (ids.has(f.id)) b.fx[f.id] = [f.start, f.end];
+    return b;
+  }
+  /** How far (seconds) the group may move left and right: stops at 0:00 and at clips outside the group. */
+  pickRoom(b: PickBase, stop: boolean): [number, number] {
+    let lo = -Infinity, hi = Infinity;
+    const skip = new Set(Object.keys(b.clips));
+    for (const [s, len, tr] of Object.values(b.clips)) {
+      lo = Math.max(lo, -s);
+      if (stop) { const r = this.roomOf(tr, s, s + len, skip); lo = Math.max(lo, r[0] - s); hi = Math.min(hi, r[1] - (s + len)); }
+    }
+    for (const [s] of Object.values(b.titles)) lo = Math.max(lo, -s);
+    for (const l of Object.values(b.lyrics)) lo = Math.max(lo, -l.start!);
+    for (const [s] of Object.values(b.fx)) lo = Math.max(lo, -s);
+    return [Math.min(0, lo), Math.max(0, hi)];
+  }
+  /** Moves every picked clip, text, lyric line and effect by dt seconds from where they were (b). */
+  movePicked(dt: number, b: PickBase, key = '') {
+    const sh = (v: number | null | undefined) => (v == null ? null : +(v + dt).toFixed(3));
     this.update((d) => {
-      for (const c of d.clips) if (base.has(c.id)) c.start = Math.max(0, base.get(c.id)! + dt);
-      for (const t of d.titles) if (base.has(t.id)) { const len = t.end - t.start; t.start = Math.max(0, base.get(t.id)! + dt); t.end = t.start + len; }
+      for (const c of d.clips) if (b.clips[c.id]) c.start = Math.max(0, b.clips[c.id][0] + dt);
+      for (const t of d.titles) if (b.titles[t.id]) { const [s, e] = b.titles[t.id]; t.start = Math.max(0, s + dt); t.end = t.start + (e - s); }
+      for (const l of d.lyrics) { const o = b.lyrics[l.id]; if (o) { l.start = sh(o.start); l.end = sh(o.end); l.words = o.words?.map(sh) ?? null; l.segStarts = o.segStarts?.map(sh) ?? null; } }
+      for (const f of d.fx ?? []) if (b.fx[f.id]) { const [s, e] = b.fx[f.id]; f.start = Math.max(0, s + dt); f.end = f.start + (e - s); }
+    }, key);
+  }
+  /** ← / → on the timeline: one frame (or one second with Shift); the group stops at other clips. */
+  nudgePicked(dt: number) {
+    const b = this.pickBase();
+    const n = Object.keys(b.clips).length + Object.keys(b.titles).length + Object.keys(b.lyrics).length + Object.keys(b.fx).length;
+    if (!n) return false;
+    const [lo, hi] = this.pickRoom(b, this.settings.flag('clipsStop'));
+    const m = Math.max(lo, Math.min(hi, dt));
+    if (Math.abs(m) < 1e-6) { this.notify(dt < 0 ? 'Cannot move further left.' : 'Cannot move further right: a clip is in the way.'); return true; }
+    this.movePicked(m, b, 'nudge');
+    return true;
+  }
+  /** The room [lo, hi] around [s, e) on a track before it touches another clip (clips in skip do not count). */
+  roomOf(track: string, s: number, e: number, skip: Set<string>): [number, number] {
+    let lo = 0, hi = Infinity;
+    for (const c of this.doc().clips) {
+      if (c.track !== track || skip.has(c.id)) continue;
+      const a = c.start, z = c.start + c.length;
+      if (z <= s + 1e-3) lo = Math.max(lo, z);
+      else if (a >= e - 1e-3) hi = Math.min(hi, a);
+    }
+    return [lo, hi];
+  }
+  /** Nearest start on a track where a clip of this length fits without covering another clip (null: no room near). */
+  fitOn(track: string, want: number, len: number, skip: Set<string>): number | null {
+    const cs = this.doc().clips.filter((c) => c.track === track && !skip.has(c.id)).sort((a, b) => a.start - b.start);
+    let best: number | null = null, bd = Infinity, from = 0;
+    const tryGap = (a: number, b: number) => {
+      if (b - a < len - 1e-3) return;
+      const s = Math.max(a, Math.min(b - len, want)), dd = Math.abs(s - want);
+      if (dd < bd) { bd = dd; best = s; }
+    };
+    for (const c of cs) { tryGap(from, c.start); from = Math.max(from, c.start + c.length); }
+    tryGap(from, Infinity);
+    return best;
+  }
+  /** Picks every clip, text, lyric line and effect that starts at or after t (locked rows left out). */
+  selectFrom(t: number) {
+    const d = this.doc(), out: { type: 'clip' | 'title' | 'lyric' | 'fx'; id: string }[] = [];
+    for (const c of d.clips) if (c.start >= t - 1e-3 && !this.lockedName('clip', c.id)) out.push({ type: 'clip', id: c.id });
+    if (!d.textLocked) for (const x of d.titles) if (x.start >= t - 1e-3) out.push({ type: 'title', id: x.id });
+    for (const l of d.lyrics) if (l.start != null && l.start >= t - 1e-3 && !this.lockedName('lyric', l.id)) out.push({ type: 'lyric', id: l.id });
+    if (!d.fxLocked) for (const f of d.fx ?? []) if (f.start >= t - 1e-3) out.push({ type: 'fx', id: f.id });
+    if (!out.length) { this.notify('Nothing starts after the playhead.'); return; }
+    this.selection.set(out.pop()!); this.multi.set(out);
+    this.notify(`${out.length + 1} item(s) picked. Drag one, or use ← → to move them together.`);
+  }
+  /** Deletes the picked items and pulls later clips on the same track left to close the gap. */
+  rippleDelete() {
+    const d0 = this.doc(), ids = new Set(this.picked().map((x) => x.id));
+    const gone = d0.clips.filter((c) => ids.has(c.id) && !this.lockedName('clip', c.id)).sort((a, b) => b.start - a.start);
+    if (!ids.size) return;
+    this.update((d) => {
+      for (const g of gone) {
+        for (const c of d.clips) if (c.track === g.track && c.id !== g.id && !ids.has(c.id) && c.start >= g.start + g.length - 1e-3) c.start = Math.max(0, +(c.start - g.length).toFixed(3));
+      }
+      d.clips = d.clips.filter((c) => !gone.some((g) => g.id === c.id));
+      d.titles = d.titles.filter((t) => d.textLocked || !ids.has(t.id));
+      d.lyrics = d.lyrics.filter((l) => !ids.has(l.id) || !!trackOf(d, l)?.locked);
+      if (!d.fxLocked) d.fx = (d.fx ?? []).filter((f) => !ids.has(f.id));
+      d.shorts = d.shorts.filter((x) => !ids.has(x.id));
     });
+    this.selection.set(null); this.multi.set([]);
+  }
+  /** Start and end of everything picked (for zoom to selection). */
+  pickSpan(): [number, number] | null {
+    const d = this.doc(), ids = new Set(this.picked().map((x) => x.id));
+    const spans: [number, number][] = [];
+    for (const c of d.clips) if (ids.has(c.id)) spans.push([c.start, c.start + c.length]);
+    for (const t of d.titles) if (ids.has(t.id)) spans.push([t.start, t.end]);
+    for (const l of d.lyrics) if (ids.has(l.id) && l.start != null) spans.push([l.start, l.end ?? l.start + 3]);
+    for (const f of d.fx ?? []) if (ids.has(f.id)) spans.push([f.start, f.end]);
+    for (const x of d.shorts) if (ids.has(x.id)) spans.push([x.start, x.end]);
+    if (!spans.length) return null;
+    return [Math.min(...spans.map((x) => x[0])), Math.max(...spans.map((x) => x[1]))];
   }
   copyPicked(): boolean {
     if (this.range()) return this.cutRange(true);
@@ -1141,7 +1382,7 @@ export class Store {
   }
   newProject() {
     this.doc.set(newProject()); this.path.set(''); this.dirty.set(false); this.selection.set(null);
-    this.past = []; this.future = []; this.canUndo.set(false); this.canRedo.set(false);
+    this.past = []; this.future = []; this.pastL = []; this.futureL = []; this.history.set([]); this.canUndo.set(false); this.canRedo.set(false);
     this.time.set(0); this.activeShort.set(null); this.peaks.clear(); this.peaksVersion.update((v) => v + 1);
     Api.autosaveWrite(this.serialize('')).catch(() => undefined);
   }
@@ -1160,11 +1401,11 @@ export class Store {
       m.missing = true;
     });
     this.doc.set(d); this.path.set(path); this.dirty.set(false); this.selection.set(null); this.multi.set([]); this.range.set(null); this.curTrack.set(d.lyricTracks[0].id);
-    this.past = []; this.future = []; this.canUndo.set(false); this.canRedo.set(false);
+    this.past = []; this.future = []; this.pastL = []; this.futureL = []; this.history.set([]); this.canUndo.set(false); this.canRedo.set(false);
     this.time.set(0); this.activeShort.set(null); this.peaks.clear(); this.peaksVersion.update((v) => v + 1);
     for (const m of d.media) if (!m.missing) { this.loadThumb(m); this.ensurePeaks(m); }
     const missing = d.media.filter((m) => m.missing).length;
-    if (missing) this.notify(`${missing} media file(s) could not be found. Select them in the Media panel and use Relink.`, 'error');
+    if (missing) this.notify(`${missing} media file(s) could not be found. In the Media panel use "Find in a folder…" or Relink.`, 'error');
   }
   async save(forceAs = false): Promise<boolean> {
     let p = this.path();
@@ -1218,4 +1459,45 @@ export function lockBreak(a: Project, b: Project): string | null {
     if (keep(a) !== keep(b)) return name;
   }
   return 'A track';
+}
+
+export interface PickBase {
+  clips: Record<string, [number, number, string]>;
+  titles: Record<string, [number, number]>;
+  lyrics: Record<string, { start: number | null; end: number | null; words: (number | null)[] | null; segStarts: (number | null)[] | null }>;
+  fx: Record<string, [number, number]>;
+}
+
+/** A short name for what changed between two versions of the project (undo list). */
+export function describeChange(a: Project, b: Project): string {
+  const parts: string[] = [];
+  const names: [keyof Project, string, string][] = [
+    ['clips', 'clip', 'clips'], ['lyrics', 'lyric line', 'lyric lines'], ['titles', 'text', 'texts'], ['fx', 'effect', 'effects'],
+    ['shorts', 'Short', 'Shorts'], ['tracks', 'track', 'tracks'], ['lyricTracks', 'lyric track', 'lyric tracks'], ['media', 'media file', 'media files'],
+  ];
+  const seen = new Set<string>();
+  for (const [k, one, many] of names) {
+    seen.add(k as string);
+    const x = (a[k] ?? []) as { id: string }[], y = (b[k] ?? []) as { id: string }[];
+    if (JSON.stringify(x) === JSON.stringify(y)) continue;
+    const dn = y.length - x.length;
+    if (dn > 0) parts.push(`Add ${dn > 1 ? dn + ' ' + many : one}`);
+    else if (dn < 0) parts.push(`Delete ${-dn > 1 ? -dn + ' ' + many : one}`);
+    else {
+      const ch = y.filter((v, i) => JSON.stringify(v) !== JSON.stringify(x[i]));
+      const n = ch.length;
+      if (k === 'clips' && ch.every((v) => { const o = x.find((q) => q.id === v.id) as unknown as Record<string, unknown>; if (!o) return false; const r = { ...(v as unknown as Record<string, unknown>) }; for (const f of ['start', 'length', 'inPoint', 'track', 'lead']) { r[f] = o[f]; } return JSON.stringify(r) === JSON.stringify(o); }))
+        parts.push(`Move or trim ${n > 1 ? n + ' clips' : 'clip'}`);
+      else if (k === 'tracks' || k === 'lyricTracks') parts.push(n === 2 && ch.length === 2 && x.length === y.length && !x.every((v, i) => v.id === y[i].id) ? 'Reorder tracks' : `Change ${one}`);
+      else parts.push(`Change ${n > 1 ? n + ' ' + many : one}`);
+    }
+  }
+  if (JSON.stringify(a.hidden ?? []) !== JSON.stringify(b.hidden ?? []) || JSON.stringify(a.views ?? []) !== JSON.stringify(b.views ?? [])) parts.push('Timeline view');
+  seen.add('hidden'); seen.add('views');
+  if (!parts.length) {
+    const other = Object.keys(b).filter((k) => !seen.has(k) && JSON.stringify((a as unknown as Record<string, unknown>)[k]) !== JSON.stringify((b as unknown as Record<string, unknown>)[k]));
+    const label: Record<string, string> = { name: 'Rename project', aspect: 'Video shape', cards: 'Intro / outro card', visualizer: 'Music visualizer', globalFade: 'Fade', customFonts: 'Fonts' };
+    if (other.length) parts.push(label[other[0]] ?? 'Project settings');
+  }
+  return parts.slice(0, 2).join(' + ') || 'Change';
 }

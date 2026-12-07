@@ -69,6 +69,8 @@ pub struct RClip {
     pub box_x: f64,    // box centre, 0..1 of the frame
     pub box_y: f64,
     pub box_w: f64,    // box width, part of the frame width
+    #[serde(default)]
+    pub box_ar: f64,   // box shape (width / height); 0 = the picture's own shape
     pub vol_pts: Vec<VolPt>, // volume points, seconds from the clip start
     pub src_dur: f64,        // length of the source video (0 = unknown); a transition may read past the out point
     pub keys: Vec<RKey>,     // keyframes (src/app/core/motion.ts)
@@ -308,7 +310,7 @@ impl Default for RClip {
             looped: false, has_audio: false, audio_on: false, volume: 1.0, fade_in: 0.0, fade_out: 0.0,
             transition_in: None, transition_out: None, effect: REffect::default(), fit: "cover".into(),
             speed: 1.0, zoom: 1.0, pan_x: 0.5, pan_y: 0.5, darkness: 0.0,
-            pip: false, box_x: 0.5, box_y: 0.5, box_w: 0.4, vol_pts: vec![], src_dur: 0.0,
+            pip: false, box_x: 0.5, box_y: 0.5, box_w: 0.4, box_ar: 0.0, vol_pts: vec![], src_dur: 0.0,
             keys: vec![], anim_in: None, anim_out: None, anim_loop: None, alpha: false,
             crop: None, rot: 0, flip_h: false, flip_v: false, key: None, mask_png: String::new(), blend: String::new(),
         }
@@ -365,6 +367,8 @@ pub struct RenderRequest {
     pub fx: Vec<RFx>,
     pub beat_period: f64, // seconds between beats (0 = none)
     pub beat_phase: f64,  // time of one beat
+    #[serde(default)]
+    pub loudnorm: bool, // YouTube loudness: -14 LUFS, peaks below -1.5 dB
 }
 
 /// An effect over all the video for a stretch of time (src/app/core/effects.ts).
@@ -401,7 +405,7 @@ impl Default for RenderRequest {
     fn default() -> Self {
         RenderRequest {
             id: String::new(), name: String::new(), output: String::new(), width: 1920, height: 1080, fps: 30, start: 0.0, end: 0.0,
-            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None, fx: vec![], beat_period: 0.0, beat_phase: 0.0,
+            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None, fx: vec![], beat_period: 0.0, beat_phase: 0.0, loudnorm: false,
         }
     }
 }
@@ -678,6 +682,13 @@ fn edge_fx(tin: Option<&RTransition>, tout: Option<&RTransition>, len: f64, star
 }
 
 /// Overlay position: picture-in-picture boxes are centred on (box_x, box_y).
+/// Size of a picture-in-picture box that has its own shape (even numbers).
+fn pip_box(c: &RClip, w: u32) -> (u32, u32) {
+    let bw = (((w as f64) * c.box_w.clamp(0.05, 1.5)) / 2.0).round().max(4.0);
+    let bh = (bw * 2.0 / c.box_ar.clamp(0.1, 10.0) / 2.0).round().max(2.0);
+    (bw as u32 * 2, bh as u32 * 2)
+}
+
 fn place(c: &RClip, xy: (String, String), w: u32, h: u32) -> (String, String) {
     if !c.pip {
         return xy;
@@ -1036,7 +1047,10 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         let (ci, c) = vids[k];
         let (hd, ext) = (head[k], tail[k]);
         let paired = hd > 0.0 || ext > 0.0;
-        let norm = if c.pip {
+        let norm = if c.pip && c.box_ar > 0.05 {
+            let (bw, bh) = pip_box(c, w);
+            norm_chain(bw, bh, fps, c, &format!("n{k}"))
+        } else if c.pip {
             let bw = (((w as f64) * c.box_w.clamp(0.05, 1.5)) / 2.0).round().max(4.0) as u32 * 2;
             format!("fps={fps},{}scale={bw}:-2,setsar=1", if c.alpha { "format=rgba," } else { "" })
         } else {
@@ -1101,7 +1115,10 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             let mi = add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(c.length + ext + 0.5)], &c.mask_png);
             g.push(format!("{chain}[pk{k}]"));
             g.push(format!("[{mi}:v]format=gray[mk0{k}];[mk0{k}][pk{k}]scale2ref[mk{k}][pq{k}];[pq{k}][mk{k}]alphamerge[pm{k}]"));
-            let nm = if c.pip {
+            let nm = if c.pip && c.box_ar > 0.05 {
+                let (bw, bh) = pip_box(c, w);
+                norm_chain(bw, bh, fps, &RClip { alpha: true, ..c.clone() }, &format!("n{k}"))
+            } else if c.pip {
                 let bw = (((w as f64) * c.box_w.clamp(0.05, 1.5)) / 2.0).round().max(4.0) as u32 * 2;
                 format!("fps={fps},scale={bw}:-2,setsar=1")
             } else {
@@ -1337,6 +1354,9 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         if gf > 0.05 {
             aend += &format!(",afade=t=in:st=0:d={},afade=t=out:st={}:d={}", n(gf), n(dur - gf), n(gf));
         }
+        if req.loudnorm {
+            aend += ",loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000";
+        }
         if vis.is_some() {
             g.push(format!("{aend},asplit=2[aout][avz]"));
         } else {
@@ -1441,9 +1461,28 @@ pub fn run_render(
         _ => {
             let _ = std::fs::remove_file(&req.output);
             let tail: Vec<&str> = errs.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
-            Err(format!("FFmpeg stopped with an error:\n{}", tail.join("\n")))
+            Err(match plain_error(&errs, &req.output) {
+                Some(p) => format!("{p}\n\nDetails:\n{}", tail.join("\n")),
+                None => format!("FFmpeg stopped with an error:\n{}", tail.join("\n")),
+            })
         }
     }
+}
+
+/// A plain-language reason for common failures (the FFmpeg lines stay in the details).
+pub fn plain_error(errs: &str, output: &str) -> Option<String> {
+    let e = errs.to_lowercase();
+    let dir = std::path::Path::new(output).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    if e.contains("permission denied") || e.contains("access is denied") || e.contains("operation not permitted") {
+        return Some(format!("Windows did not allow V Edit to save in \"{dir}\". If this is Documents, Videos, Pictures or Desktop, Windows Security may be blocking it: open Windows Security › Virus & threat protection › Ransomware protection › Allow an app through Controlled folder access, and add V Edit. Or choose another folder."));
+    }
+    if e.contains("no space left") || e.contains("disk full") || e.contains("not enough space") {
+        return Some(format!("The drive for \"{dir}\" is full. Free some space or choose another folder."));
+    }
+    if e.contains("no such file or directory") && e.contains(&output.to_lowercase()) {
+        return Some(format!("The folder \"{dir}\" could not be found. Choose another folder."));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1544,6 +1583,32 @@ mod tests {
         let j = probe_json(&p("o.mp4"));
         let dur: f64 = j["format"]["duration"].as_str().unwrap().parse().unwrap();
         assert!((dur - 3.0).abs() < 0.2, "duration {dur}");
+    }
+
+    #[test]
+    fn real_render_shaped_pip_box_and_youtube_loudness() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-pb-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:duration=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", &p("a.mp4")]);
+        ff(&["-f", "lavfi", "-i", "smptebars=size=400x300", "-frames:v", "1", &p("pic.png")]);
+        let mut bg = clip("video", &p("a.mp4"), 0, 0.0, 2.0);
+        bg.has_audio = true; bg.audio_on = true; bg.volume = 0.2;
+        for fit in ["cover", "contain", "blur"] {
+            let mut pip = clip("image", &p("pic.png"), 1, 0.0, 2.0);
+            pip.pip = true; pip.box_x = 0.5; pip.box_y = 0.5; pip.box_w = 0.4; pip.box_ar = 1.0; pip.fit = fit.into();
+            let req = RenderRequest { id: format!("pb{fit}"), output: p(&format!("o-{fit}.mp4")), width: 320, height: 180, fps: 25, end: 2.0, clips: vec![bg.clone(), pip], loudnorm: true, ..Default::default() };
+            let plan = build_plan(&req).unwrap();
+            assert!(plan.graph.contains("loudnorm=I=-14"), "{}", plan.graph);
+            // a square box: 128 x 128 for a 320 wide frame at 40%
+            assert!(plan.graph.contains("scale=128:128") || plan.graph.contains("crop=128:128") || plan.graph.contains("pad=128:128"), "{fit}: {}", plan.graph);
+            run(&req, &d).unwrap_or_else(|e| panic!("{fit}: {e}"));
+        }
+        assert_eq!(pip_box(&RClip { box_w: 0.4, box_ar: 9.0 / 16.0, ..Default::default() }, 1920), (768, 1366));
+        assert!(plain_error("av_interleaved_write_frame(): Permission denied", "C:/Users/x/Videos/a.mp4").unwrap().contains("Controlled folder access"));
     }
 
     #[test]

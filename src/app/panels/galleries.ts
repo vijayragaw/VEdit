@@ -5,6 +5,7 @@ import { Effect, LyricStyle, defaultEffect } from '../core/models';
 import { Icon } from '../ui/icons';
 import { TransPicker } from './transition-picker';
 import { FX, FX_GROUPS, FxDef, applyFx } from '../core/effects';
+import { TplShelf } from '../ui/templates-ui';
 
 /* ------------------------------------------------------------------ Text */
 interface TextPreset { name: string; text: string; st: Partial<LyricStyle> }
@@ -25,8 +26,10 @@ const TEXT_PRESETS: TextPreset[] = [
 
 @Component({
   selector: 've-text-gallery',
+  imports: [TplShelf],
   template: `
   <div class="scroll">
+    <ve-tpl-shelf [kinds]="['title', 'text']" hint="Select a text and Save as template to keep its design. Click a template to add it." />
     <p class="mute small" style="margin-top:0">Click a style to add text at the playhead. Change the words, font and colours on the right.</p>
     <div class="grid">
       @for (p of presets; track p.name) {
@@ -117,8 +120,10 @@ const FILTERS: { name: string; fx: Partial<Effect> }[] = [
 
 @Component({
   selector: 've-filter-gallery',
+  imports: [TplShelf],
   template: `
   <div class="scroll">
+    <ve-tpl-shelf [kinds]="['grade']" hint="Grade a clip, then Save colour grade to keep the look for other projects." />
     @if (!clip()) { <p class="note">Select a video or picture on the timeline, then click a filter.</p> }
     <div class="grid">
       @for (f of filters; track f.name) {
@@ -174,9 +179,10 @@ export class FilterGallery {
 /* ------------------------------------------------------------------ Transitions */
 @Component({
   selector: 've-transition-gallery',
-  imports: [TransPicker],
+  imports: [TransPicker, TplShelf],
   template: `
   <div class="scroll">
+    <ve-tpl-shelf [kinds]="['transition']" hint="Pick a transition and its length on a clip, then Save transition." />
     @if (!store.selectedClip()) { <p class="note">Select a clip on the timeline (or click the round button between two clips). The transition plays at the clip's start.</p> }
     <ve-trans-picker />
   </div>`,
@@ -224,9 +230,10 @@ export class FxTile implements AfterViewInit, OnDestroy {
 
 @Component({
   selector: 've-fx-gallery',
-  imports: [FxTile],
+  imports: [FxTile, TplShelf],
   template: `
   <div class="scroll">
+    <ve-tpl-shelf [kinds]="['fx']" hint="Select an effect on the Effects row (Ctrl+click several for a pack) and Save effect." />
     <p class="note">Click an effect to put it on the <b>Effects</b> row at the playhead. It works on all the video below it, under the lyrics. Hover a tile to see it move.</p>
     @for (g of groups; track g) {
       <div class="gh">{{ g }}</div>

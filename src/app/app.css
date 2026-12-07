@@ -11,7 +11,10 @@
 .pname:hover,.pname:focus{background:var(--bg0);border-color:var(--line)}
 .saved{min-width:50px}
 .chip.act{background:var(--acbg);color:var(--ac2);border:0;cursor:pointer}
-.exp{display:inline-flex;gap:6px;align-items:center;padding:6px 16px}
+.exp{display:inline-flex;gap:6px;align-items:center;padding:6px 16px;position:relative;overflow:hidden}
+.exp .fill{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.22);pointer-events:none;transition:width .3s}
+.exp .spin{width:11px;height:11px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:spx .8s linear infinite}
+@keyframes spx{to{transform:rotate(360deg)}}
 .banner{display:flex;gap:10px;align-items:center;padding:7px 14px;background:#33290f;border-bottom:1px solid #6d5416;color:#fde8a6}
 .banner span{flex:1}
 .work{display:grid;grid-template-columns:66px 340px minmax(0,1fr) 340px;min-height:0;overflow:hidden}

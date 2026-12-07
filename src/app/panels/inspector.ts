@@ -1,3 +1,4 @@
+import { TplShelf } from '../ui/templates-ui';
 import { Dialogs } from '../ui/dialog';
 import { fxDef } from '../core/effects';
 import { BLENDS, Blend, Chroma, Crop, MASK_SHAPES, Mask, defaultChroma, defaultMask } from '../core/cutout';
@@ -7,7 +8,7 @@ import { Api } from '../core/tauri';
 import { Slider } from '../ui/ui';
 import { Icon } from '../ui/icons';
 import { ENTER_ANIMS, StyleEditor } from '../ui/style-editor';
-import { ASPECTS, Aspect, Clip, Corner, Effect, Fit, LyricStyle, TransKind, Transition, Visualizer, defaultEffect, defaultVisualizer, trackOf } from '../core/models';
+import { ASPECTS, Aspect, Clip, Corner, Effect, Fit, LyricStyle, TransKind, Transition, Visualizer, defaultEffect, defaultVisualizer, trackOf, ratioOf } from '../core/models';
 
 import { TGROUPS, TRANSITIONS, transId } from '../core/transitions';
 import { MotionEditor } from '../ui/motion-editor';
@@ -23,7 +24,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
 /** Right-hand panel: shows the settings of whatever is selected (clip, title, lyrics) in tabs. */
 @Component({
   selector: 've-inspector',
-  imports: [Slider, Icon, StyleEditor, MotionEditor],
+  imports: [Slider, Icon, StyleEditor, MotionEditor, TplShelf],
   template: `
   <div class="head">
     <ve-icon [name]="headIcon()" [size]="15" />
@@ -47,9 +48,33 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
               <button type="button" class="sm" (click)="store.fillTo(c.id, 'end')" title="Make it last until the song ends. A video that is too short repeats its part">⇥| Stretch to end of song</button>
             </div>
             <div class="sec">Picture</div>
-            <div class="seg" role="group" aria-label="Picture fit">
-              @for (f of fits; track f.v) { <button type="button" [class.on]="c.fit === f.v" (click)="store.setClip(c.id, {fit: f.v})" [title]="f.t">{{ f.l }}</button> }
+            @if (c.pip) {
+              <div class="note">This picture is in a box (picture in picture). Fill, Whole and Blurred sides work inside the box when you give the box a shape below.
+                <button type="button" class="sm" (click)="store.setPip(c.id, false)">Back to full screen</button></div>
+              <div class="mute small" style="margin:6px 0 3px">Box shape</div>
+              <div class="seg" role="group" aria-label="Box shape">
+                @for (b of boxShapes; track b.v) { <button type="button" [class.on]="(c.boxAr ?? 0) === b.v" (click)="store.setClip(c.id, {boxAr: b.v})" [title]="b.t">{{ b.l }}</button> }
+              </div>
+            }
+            <div class="fits" role="group" aria-label="Picture fit">
+              @for (f of fits; track f.v) {
+                <button type="button" class="fitb" [class.on]="c.fit === f.v" [disabled]="c.pip && !c.boxAr" (click)="store.setClip(c.id, {fit: f.v})" [title]="f.t">
+                  <svg [attr.viewBox]="'0 0 ' + prev(c).fw + ' ' + prev(c).fh" [attr.width]="prev(c).fw" [attr.height]="prev(c).fh">
+                    <defs><clipPath [attr.id]="'fc' + f.v"><rect [attr.width]="prev(c).fw" [attr.height]="prev(c).fh" /></clipPath></defs>
+                    <g [attr.clip-path]="'url(#fc' + f.v + ')'">
+                      <rect [attr.width]="prev(c).fw" [attr.height]="prev(c).fh" fill="#000" />
+                      @if (f.v === 'blur') { <rect [attr.x]="prev(c).cover.x" [attr.y]="prev(c).cover.y" [attr.width]="prev(c).cover.w" [attr.height]="prev(c).cover.h" fill="#5b7fa8" opacity=".45" /> }
+                      @let r = f.v === 'cover' ? prev(c).cover : prev(c).whole;
+                      <rect [attr.x]="r.x" [attr.y]="r.y" [attr.width]="r.w" [attr.height]="r.h" fill="#7fb2e5" />
+                      <circle [attr.cx]="r.x + r.w * 0.3" [attr.cy]="r.y + r.h * 0.35" [attr.r]="Math.min(r.w, r.h) * 0.12" fill="#ffd54a" />
+                    </g>
+                    <rect x=".5" y=".5" [attr.width]="prev(c).fw - 1" [attr.height]="prev(c).fh - 1" fill="none" stroke="currentColor" opacity=".5" />
+                  </svg>
+                  <span>{{ f.l }}</span>
+                </button>
+              }
             </div>
+            @if (!c.pip && sameShape(c)) { <p class="note">This picture already has the same shape as the video frame, so Fill, Whole and Blurred sides look the same. They matter for pictures of another shape (for example a phone video in a wide project).</p> }
             <div class="field" style="margin-top:8px">
               <ve-slider label="Zoom" [value]="c.zoom" [min]="1" [max]="3" [step]="0.01" [def]="1" [scale]="100" unit="%" (changed)="store.setClip(c.id, {zoom: $event}, 'zoom')" />
               <ve-slider label="Left / right" [value]="c.panX" [min]="0" [max]="1" [step]="0.01" [def]="0.5" [scale]="100" unit="%" (changed)="store.setClip(c.id, {panX: $event}, 'px')" />
@@ -151,8 +176,9 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
           @if (c.transitionOut) { <div class="field"><ve-slider label="Length" [value]="c.transitionOut.duration" [min]="0.1" [max]="3" [step]="0.1" [decimals]="1" unit=" s" (changed)="setTransLen('transitionOut', $event)" /></div> }
           <p class="mute small">The transition mixes this clip with the clip that ends where it starts on the same track; both keep playing. With no clip before it, it comes in from black. Tiles that show each one are in Transitions on the left, or click the round button between two clips.</p>
         }
-        @case ('move') { <ve-motion-editor [item]="{ kind: 'clip', id: c.id }" /> }
+        @case ('move') { <ve-tpl-shelf [kinds]="['motion']" hint="Set motion, then Save motion to use it on other pictures and texts." /><ve-motion-editor [item]="{ kind: 'clip', id: c.id }" /> }
         @case ('cut') {
+          <ve-tpl-shelf [kinds]="['cutout']" hint="Crop, mask or key out a clip, then Save cut out." />
           <div class="sec">Crop, turn, flip</div>
           <label class="inl"><input type="checkbox" [checked]="c.crop?.on !== false" (change)="setCrop({on: $any($event.target).checked})" /> Crop on</label>
           <div class="field">
@@ -238,6 +264,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
         <div class="sec">Look</div>
         <ve-style-editor [s]="t.style" [kind]="t.kind === 'sticker' ? 'sticker' : 'title'" part="text" (patch)="store.setTitleStyle(t.id, $event)" />
       } @else if (tab() === 'move') {
+        <ve-tpl-shelf [kinds]="['motion']" hint="Set motion, then Save motion to use it again." />
         <ve-motion-editor [item]="{ kind: 'title', id: t.id }" [inOut]="false" />
       } @else {
         <ve-style-editor [s]="t.style" [kind]="t.kind === 'sticker' ? 'sticker' : 'title'" part="anim" (patch)="store.setTitleStyle(t.id, $event)" />
@@ -386,6 +413,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
             }
           </div>
           <p class="mute small" style="margin-top:0">Motion for every line on <b>{{ curTrack().name }}</b>. Keyframe times count from the start of each line, so every line moves the same way.</p>
+          <ve-tpl-shelf [kinds]="['motion']" hint="Set motion, then Save motion to use it again." />
           @if (selLine()?.motion) { <ve-motion-editor [item]="{ kind: 'line', id: selLine()!.id }" [inOut]="false" /> }
           @else { <ve-motion-editor [item]="{ kind: 'track', id: curTrack().id }" [inOut]="false" /> }
         }
@@ -463,6 +491,12 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
     .line{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;background:var(--bg2)}
     .lt{font-size:12px;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     textarea{font-size:15px}
+    .note{background:var(--bg2);border:1px solid var(--line);border-radius:7px;padding:7px 9px;font-size:11.5px;color:var(--ink2);line-height:1.45;margin:6px 0}
+    .note button{margin-top:6px;display:block}
+    .fits{display:flex;gap:6px;margin-top:6px}
+    .fitb{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;font-size:11px}
+    .fitb.on{background:var(--acbg);color:var(--ac2);border-color:var(--ac)}
+    .fitb svg{display:block}
   `],
 })
 export class Inspector {
@@ -474,6 +508,31 @@ export class Inspector {
     { v: 'contain', l: 'Whole', t: 'Show the whole picture with black bars' },
     { v: 'blur', l: 'Blurred sides', t: 'Show the whole picture over a blurred copy' },
   ];
+  boxShapes = [
+    { v: 0, l: 'Own', t: "The picture's own shape" }, { v: 16 / 9, l: '16:9', t: 'Wide box' }, { v: 9 / 16, l: '9:16', t: 'Tall box' },
+    { v: 1, l: '1:1', t: 'Square box' }, { v: 4 / 5, l: '4:5', t: 'Portrait box' },
+  ];
+  /** picture shape (after crop and turn) */
+  private picAr(c: Clip): number {
+    const m = this.store.media(c.mediaId);
+    const cr = c.crop && c.crop.on !== false ? c.crop : { l: 0, t: 0, r: 0, b: 0 };
+    let a = ((m?.width || 16) * (1 - cr.l - cr.r)) / Math.max(1, (m?.height || 9) * (1 - cr.t - cr.b));
+    if (c.rot === 90 || c.rot === 270) a = 1 / a;
+    return a;
+  }
+  private frameAr(c: Clip): number { return c.pip && c.boxAr ? c.boxAr : ratioOf(this.store.doc().aspect); }
+  sameShape(c: Clip) { return Math.abs(this.picAr(c) / this.frameAr(c) - 1) < 0.03; }
+  /** little drawing for each fit button: the frame and where the picture goes */
+  prev(c: Clip) {
+    const fa = this.frameAr(c), pa = this.picAr(c);
+    const fw = fa >= 1 ? 40 : Math.round(26 * fa), fh = fa >= 1 ? Math.round(40 / fa) : 26;
+    const fitR = (cover: boolean) => {
+      const k = cover ? Math.max(fw / pa, fh) : Math.min(fw / pa, fh);
+      const w = pa * k, h = k;
+      return { x: (fw - w) / 2, y: (fh - h) / 2, w, h };
+    };
+    return { fw, fh, cover: fitR(true), whole: fitR(false) };
+  }
   speeds = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
   trans = TRANSITIONS;
   tgroups = TGROUPS;

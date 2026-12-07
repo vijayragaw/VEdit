@@ -4,6 +4,7 @@
  */
 import { Injectable, effect, inject, untracked } from '@angular/core';
 import { Api } from './tauri';
+import { Settings } from './settings';
 import { Store } from './store';
 import { Clip, MediaItem, lineMotion, lineStyle, defaultEffect, ratioOf } from './models';
 import { cardDim, cardItems, clamp, drawBranding, drawLyricAt, ease, ensureStyles, getImage, layoutLyric, Layout, visBox } from './overlay';
@@ -36,6 +37,10 @@ export function loneKind(k: string): 'alpha' | 'black' | 'white' | 'left' | 'rig
 @Injectable({ providedIn: 'root' })
 export class Engine {
   private store = inject(Store);
+  private settings = inject(Settings);
+  /** smooth preview: small copies of big videos (export always uses the originals) */
+  private proxies = new Map<string, string>();
+  private proxyBusy = new Set<string>();
   private canvas?: HTMLCanvasElement;
   private ctx?: CanvasRenderingContext2D;
   private els = new Map<string, HTMLMediaElement>();
@@ -129,11 +134,23 @@ export class Engine {
   pause() {
     if (!this.store.playing()) return;
     this.store.playing.set(false);
+    this.rate = 1;
     cancelAnimationFrame(this.raf);
     this.els.forEach((e) => e.pause());
     this.requestDraw();
   }
-  toggle() { this.store.playing() ? this.pause() : this.play(); }
+  toggle() { this.rate = 1; this.store.playing() ? this.pause() : this.play(); }
+  /** J K L: L plays, pressing again goes 2× then 4×; K stops; J steps back. */
+  rate = 1;
+  jkl(k: 'j' | 'k' | 'l') {
+    if (k === 'k') { this.pause(); this.rate = 1; return; }
+    if (k === 'j') { if (this.store.playing()) { this.pause(); this.rate = 1; } this.seek(this.store.time() - 1); return; }
+    if (!this.store.playing()) { this.rate = 1; this.play(); return; }
+    const t = this.store.time();
+    this.rate = this.rate >= 4 ? 1 : this.rate * 2;
+    this.base = t; this.t0 = performance.now();
+    this.store.notify(this.rate === 1 ? 'Normal speed' : `Playing ${this.rate}×`);
+  }
   seek(t: number) {
     const [, b] = this.range();
     t = clamp(t, 0, Math.max(b, this.store.duration()));
@@ -145,7 +162,7 @@ export class Engine {
   private tick() {
     if (!this.store.playing()) return;
     const [, end] = this.range();
-    const t = this.base + (performance.now() - this.t0) / 1000;
+    const t = this.base + ((performance.now() - this.t0) / 1000) * this.rate;
     if (t >= end) { this.pause(); this.store.time.set(end); this.requestDraw(); return; }
     this.store.time.set(t);
     this.syncAV(t);
@@ -161,7 +178,7 @@ export class Engine {
   private elFor(c: Clip, m: MediaItem): HTMLMediaElement | null {
     if (m.kind === 'image' || m.missing) return null;
     let e = this.els.get(c.id);
-    const url = Api.toUrl(m.path);
+    const url = this.srcUrl(m);
     if (!url) return null;
     if (!e) {
       e = document.createElement(m.kind === 'audio' ? 'audio' : 'video') as HTMLMediaElement;
@@ -176,6 +193,35 @@ export class Engine {
       /* src unchanged in normal use; relink replaces the element via gc() */
     }
     return e;
+  }
+  /** a big video (over 1080p) plays from its preview copy when Smooth preview is on */
+  private srcUrl(m: MediaItem): string {
+    const big = m.kind === 'video' && ((m.width || 0) > 1920 || (m.height || 0) > 1080);
+    if (big && this.settings.flag('proxy')) {
+      const p = this.proxies.get(m.path);
+      if (p) return Api.toUrl(p);
+      void this.makeProxy(m);
+    }
+    return Api.toUrl(m.path);
+  }
+  private async makeProxy(m: MediaItem) {
+    if (this.proxyBusy.has(m.path) || !Api.isTauri()) return;
+    this.proxyBusy.add(m.path);
+    try {
+      this.store.notify('Making a smooth preview copy of ' + m.name + '…');
+      const p = await Api.proxy(m.path, 'video');
+      this.proxies.set(m.path, p);
+      const u = Api.toUrl(p);
+      for (const c of this.store.doc().clips) {
+        if (c.mediaId !== m.id) continue;
+        const e = this.els.get(c.id);
+        if (e) { const t = e.currentTime; e.src = u; e.addEventListener('loadedmetadata', () => { e.currentTime = t; }, { once: true }); }
+      }
+      this.requestDraw();
+      this.store.notify('Smooth preview ready for ' + m.name + '. Export still uses the original.');
+    } catch (err) {
+      this.store.notify('Could not make a preview copy of ' + m.name + ': ' + (err instanceof Error ? err.message : err), 'error');
+    } finally { this.proxyBusy.delete(m.path); }
   }
   private async fallbackProxy(c: Clip, m: MediaItem, e: HTMLMediaElement) {
     if (this.triedProxy.has(m.path)) return;
@@ -236,7 +282,7 @@ export class Engine {
       e.muted = !wantSound || !!tr?.muted;
       e.volume = clamp(c.volume * envelopeAt(c.volPts, t - c.start) * this.fadeFactor(c, t) * this.master);
       const src = this.srcTime(c, t, all);
-      if (Math.abs(e.playbackRate - src.rate) > 1e-3) e.playbackRate = clamp(src.rate, 0.0625, 16);
+      if (Math.abs(e.playbackRate - src.rate * this.rate) > 1e-3) e.playbackRate = clamp(src.rate * this.rate, 0.0625, 16);
       if (active) {
         const want = src.t;
         if (Math.abs(e.currentTime - want) > 0.3 * Math.max(1, c.speed || 1) && e.readyState >= 1) e.currentTime = want;
@@ -396,10 +442,25 @@ export class Engine {
     const baseFilter = ctx.filter;
     if (c.pip) {
       // picture-in-picture: the whole picture inside its box
-      const bw = W * c.boxW, bh = (bw * sh) / sw;
+      const bw = W * c.boxW, bh = c.boxAr ? bw / c.boxAr : (bw * sh) / sw;
       const bx = W * c.boxX - bw / 2 + dx, by = H * c.boxY - bh / 2 + dy;
       applyMotion(ctx, mo, bx + bw / 2, by + bh / 2, W, H);
-      ctx.drawImage(src, bx, by, bw, bh);
+      if (c.boxAr) {
+        // a box with its own shape: the picture is fitted inside it (Fill, Whole or Blurred sides)
+        ctx.save();
+        ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.clip();
+        if (c.fit === 'blur') {
+          const bs = Math.max(bw / sw, bh / sh);
+          ctx.filter = (baseFilter === 'none' ? '' : baseFilter + ' ') + `blur(${Math.round(bw / 40)}px) brightness(0.8)`;
+          ctx.drawImage(src, bx + (bw - sw * bs * 1.1) / 2, by + (bh - sh * bs * 1.1) / 2, sw * bs * 1.1, sh * bs * 1.1);
+          ctx.filter = baseFilter;
+        }
+        const sc = (c.fit === 'cover' ? Math.max(bw / sw, bh / sh) : Math.min(bw / sw, bh / sh)) * z;
+        const dw = sw * sc, dh = sh * sc;
+        if (c.fit === 'contain') { ctx.fillStyle = '#000'; ctx.fillRect(bx, by, bw, bh); }
+        ctx.drawImage(src, bx + (bw - dw) * px, by + (bh - dh) * py, dw, dh);
+        ctx.restore();
+      } else ctx.drawImage(src, bx, by, bw, bh);
       ctx.filter = 'none';
       if (c.darkness > 0.005) { ctx.fillStyle = `rgba(0,0,0,${c.darkness})`; ctx.fillRect(bx, by, bw, bh); }
       if (blackA > 0.003) { ctx.globalAlpha = 1; ctx.fillStyle = flash ? `rgba(255,255,255,${blackA})` : `rgba(0,0,0,${blackA})`; ctx.fillRect(bx, by, bw, bh); }

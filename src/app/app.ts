@@ -1,4 +1,7 @@
 import { DialogHost, Dialogs } from './ui/dialog';
+import { MenuHost, Menus } from './ui/menu';
+import { TemplatesPanel } from './ui/templates-ui';
+import { Templates } from './core/templates';
 import { Component, HostListener, OnInit, computed, effect, inject, signal, untracked } from '@angular/core';
 import { Store } from './core/store';
 import { Engine } from './core/engine';
@@ -18,11 +21,11 @@ import { SettingsDialog } from './panels/settings-dialog';
 import { Settings, keyName } from './core/settings';
 import { Transform } from './core/transform';
 
-type LeftTab = 'media' | 'text' | 'stickers' | 'lyrics' | 'filters' | 'transitions' | 'effects' | 'shorts';
+type LeftTab = 'media' | 'text' | 'stickers' | 'lyrics' | 'filters' | 'transitions' | 'effects' | 'shorts' | 'templates';
 
 @Component({
   selector: 'app-root',
-  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, FxGallery, Icon, Tooltip, SettingsDialog, DialogHost],
+  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, FxGallery, Icon, Tooltip, SettingsDialog, DialogHost, MenuHost, TemplatesPanel],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -49,8 +52,10 @@ export class App implements OnInit {
     { id: 'text', label: 'Text', icon: 'text', key: '3' }, { id: 'stickers', label: 'Stickers', icon: 'sticker', key: '4' },
     { id: 'filters', label: 'Filters', icon: 'filter', key: '5' }, { id: 'transitions', label: 'Transitions', icon: 'transition', key: '6' },
     { id: 'shorts', label: 'Shorts', icon: 'shorts', key: '7' }, { id: 'effects', label: 'Effects', icon: 'sparkle', key: '8' },
+    { id: 'templates', label: 'Templates', icon: 'tpl', key: '9' },
   ];
   renderingNow = computed(() => this.exporter.working());
+  pct = computed(() => this.exporter.active()?.progress ?? 0);
   progress = computed(() => { const j = this.exporter.jobs().find((x) => x.status === 'running'); return j ? Math.round(j.progress) + '%' : ''; });
   tabLabel = computed(() => this.leftTabs.find((t) => t.id === this.leftTab())!.label);
 
@@ -103,6 +108,23 @@ export class App implements OnInit {
   discardRecovery() { this.recovery.set(null); Api.sessionEnd(false).then(() => Api.sessionStart()); }
 
   /* ------------------------------ file menu ------------------------------ */
+  private menus = inject(Menus);
+  tp = inject(Templates);
+  fileMenu(e: MouseEvent) {
+    this.menus.show(e, [
+      { label: 'Save as…', key: 'saveAs', act: () => this.store.save(true) },
+      { label: 'Collect project (copy it with all its files into one folder)…', act: () => this.store.collect() },
+      { label: 'Find missing files in a folder…', act: () => this.store.findMissing(), off: !this.store.doc().media.some((m) => m.missing) },
+      { sep: true },
+      { label: 'Save lyrics as subtitles (.srt)…', act: () => this.exporter.exportSrt() },
+      { label: 'Save lyrics as .lrc…', act: () => this.exporter.exportLrc() },
+      { label: 'Import subtitles (.srt / .lrc): Lyrics tab', act: () => this.leftTab.set('lyrics') },
+    ], 'Project');
+  }
+  historyMenu(e: MouseEvent) {
+    const h = this.store.history();
+    this.menus.show(e, [{ label: 'Now', on: true, off: true }, ...h.map((l, i) => ({ label: l, hint: i === 0 ? 'Ctrl+Z' : '', act: () => this.store.undoTo(i) }))], 'Undo list: click to go back to before it');
+  }
   rename(v: string) { this.store.update((d) => { d.name = v.trim() || 'Untitled'; }); }
   async newProject() {
     if (!(await this.leaveProject('new'))) return;
@@ -155,7 +177,14 @@ export class App implements OnInit {
       else { this.store.selection.set(null); this.store.clearMulti(); }
       return;
     }
-    if (!ctrl && !e.altKey && /^Digit[1-8]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
+    if (!ctrl && !e.altKey && /^Digit[1-9]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
+    // ← → on the timeline move the picked clips in time: one frame, or one second with Shift
+    if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && !ctrl && !e.altKey && this.store.focusArea() === 'timeline' && this.store.picked().some((x) => ['clip', 'title', 'lyric', 'fx'].includes(x.type))) {
+      e.preventDefault();
+      const st = e.shiftKey ? 1 : 1 / 30;
+      this.store.nudgePicked(e.code === 'ArrowLeft' ? -st : st);
+      return;
+    }
     // arrow keys move the selected text, logo or picture on the player
     if (/^Arrow(Left|Right|Up|Down)$/.test(e.code) && !ctrl && this.tf.movable() && !this.store.fullView()) {
       e.preventDefault();
@@ -182,6 +211,14 @@ export class App implements OnInit {
         break;
       }
       case 'end': this.engine.seek(this.store.duration()); break;
+      case 'jklJ': this.engine.jkl('j'); break;
+      case 'jklK': this.engine.jkl('k'); break;
+      case 'jklL': this.engine.jkl('l'); break;
+      case 'selAfter': this.store.selectFrom(this.store.time()); break;
+      case 'selAll': this.store.selectFrom(0); break;
+      case 'ripple': this.store.rippleDelete(); break;
+      case 'zoomFit': this.store.tlCmd.set({ k: 'fit', n: Date.now() }); break;
+      case 'zoomSel': this.store.tlCmd.set({ k: 'sel', n: Date.now() }); break;
       case 'split': if (!this.store.splitAtPlayhead()) this.store.notify('Move the playhead over a clip first.'); break;
       case 'loop': { const c = this.store.selectedClip(); if (c && this.store.media(c.mediaId)?.kind !== 'image') this.store.setLoop(c.id, !c.loop); break; }
       case 'delete': {
@@ -191,6 +228,7 @@ export class App implements OnInit {
         if (!s) break;
         if (s.type === 'clip') this.store.removeClip(s.id); else if (s.type === 'lyric') this.store.removeLyric(s.id);
         else if (s.type === 'title') this.store.removeTitle(s.id); else if (s.type === 'short') this.store.removeShort(s.id);
+        else if (s.type === 'fx') this.store.removeFx(s.id);
         else if (s.type === 'brand') this.store.notify('Turn the logo off with its Show boxes on the right.');
         break;
       }

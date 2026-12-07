@@ -28,31 +28,17 @@ export const EXIT_ANIMS: { v: ExitAnim; l: string; d: string }[] = [
   { v: 'none', l: 'None (cut)', d: 'The text simply goes away.' },
 ];
 
+import { TplShelf } from './templates-ui';
 const LS = 'vedit.stylePresets';
 const readPresets = (): { name: string; style: LyricStyle }[] => { try { return JSON.parse(Api.getLS(LS) || '[]'); } catch { return []; } };
 
 /** Style controls shared by lyrics and titles. `part` picks the text or the animation controls. */
 @Component({
   selector: 've-style-editor',
-  imports: [Slider, FontPicker],
+  imports: [Slider, FontPicker, TplShelf],
   template: `
   @if (part() === 'text') {
-    <div class="presets">
-      <div class="ph"><span class="lbl">My styles</span>
-        @if (!naming()) { <button type="button" class="sm" (click)="naming.set(true)" title="Keep this look (font, colours, outline, shadow, animation) to use again on any lyric track, text or card">+ Save this look</button> }
-      </div>
-      @if (naming()) {
-        <div class="nm"><input #nm placeholder="Name, e.g. Gold title" aria-label="Style name" (keydown.enter)="save(nm.value)" (keydown.escape)="naming.set(false)" autofocus />
-          <button type="button" class="sm" (click)="save(nm.value)">Save</button><button type="button" class="sm" (click)="naming.set(false)">Cancel</button></div>
-      }
-      @if (presets().length) {
-        <div class="chips">
-          @for (p of presets(); track p.name) {
-            <span class="chip"><button type="button" class="ap" (click)="use(p.style)" [title]="'Use ' + p.name + ' (keeps the position)'" [style.font-family]="p.style.font" [style.color]="p.style.color">{{ p.name }}</button><button type="button" class="x" (click)="del(p.name)" [attr.aria-label]="'Remove ' + p.name" title="Remove this style">×</button></span>
-          }
-        </div>
-      } @else if (!naming()) { <p class="mute small" style="margin:2px 0 0">Saved looks appear here, for every project.</p> }
-    </div>
+    <ve-tpl-shelf [kinds]="['text']" hint="Select a text or lyric line and Save text look: font, colours, outline, shadow and animation, for every project." />
     <div class="field"><label>{{ kind() === 'lyrics' ? 'Tamil font' : 'Font' }}</label>
       <ve-font-picker [value]="s().font" label="Font" (changed)="set({font: $event})" /></div>
     @if (kind() === 'lyrics' && s().showSub) {

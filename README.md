@@ -53,9 +53,17 @@ Dev mode: `npx tauri dev`. UI-only (no export): `npm start`.
 - Shorts: multiple 9:16 shorts from one song, each with its own background
 - Export MP4 720p/1080p/4K, 30/60 fps, wide or 9:16, 20-second test export, thumbnail, SRT, render queue, GPU encoder with CPU fallback
 - Projects `.vedit`, autosave every 2 s, crash recovery, media relinking
+- 2.2.0 timeline: fold rows away with 👁 (they still play and export), Lyrics focus, saved views; drag track names up or down (video tracks = layer order)
+- 2.2.0 editing: clips stop at each other and at 0:00 (switch ⇤|, Alt passes through); box select, Shift+click range, select everything after the playhead (Ctrl+→), move a group together, ← / → nudge one frame (Shift = 1 s); ripple delete (Shift+Delete); zoom to fit (Shift+Z) and to the selection (Z); J K L play keys; undo list (last 50 changes)
+- 2.2.0 player guides: centre lines with snap, smart guides to other items, X / Y % readout, align buttons, thirds grid, Shorts / Reels safe area (each has a switch; Alt turns snap off)
+- 2.2.0 picture fit: small preview on Fill / Whole / Blurred sides, a note when the picture already has the frame's shape, picture-in-picture box with its own shape (16:9, 9:16, 1:1, 4:5) and Back to full screen
+- 2.2.0 right-click menus on clips, texts, lyric lines, effects, track names, empty timeline, the player and media files, with their shortcuts
+- 2.2.0 templates: save a text look, title design, colour grade, effect or effect pack, motion, cut out or transition; tile cards with live previews (hover plays), ★ favourites, click or drag onto an item, rename / update / duplicate / delete, Templates tool (key 9) with search, import and export; kept in V Edit's own folder so they stay after updates (My styles moved here)
+- 2.2.0 export: buttons wait until the export is done, Preparing / Rendering % with time passed and left (also on the top Export button), Cancel, Play / Show in folder / Export again, plain error messages; the folder is tested before rendering (Windows Controlled folder access is named); Show in folder fixed for paths with spaces; default folder Videos\V Edit (or V Edit exports in your user folder)
+- 2.2.0 project: Collect project (project, media and fonts copied into one folder), Find missing files in a folder, lyrics as .lrc, YouTube loudness switch (−14 LUFS), smooth preview copies for big (4K) videos
 
 ## Shortcuts
-Press ? in the app to see them all and change any of them. Defaults: Space play/pause · F full screen · K keyframe · [ ] singing starts · S split · L repeat · T add text · Delete remove · Ctrl+C/V copy/paste · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–7 switch tools · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s), or move the selected item on the player
+Press ? in the app to see them all and change any of them. Defaults: Space play/pause · J K L step back / stop / play faster · F full screen · Shift+K keyframe · [ ] singing starts · S split · Shift+L repeat · T add text · Delete remove · Ctrl+C/V copy/paste · Ctrl+Z/Y undo/redo · Ctrl+S save · Ctrl+O open · Ctrl+I import · Ctrl+E export · 1–9 switch tools · Ctrl+→ select after playhead · Ctrl+A select all · Shift+Delete ripple delete · Z / Shift+Z zoom · Enter/E/W tap lyric start/end/word · ←/→ seek (Shift = 5 s), move the selected item on the player, or (after clicking the timeline) move the picked clips one frame (Shift = 1 s)
 
 ## Known limits
 - Tested: UI in a browser harness; render pipeline against real FFmpeg (Linux). Not yet run: the Tauri window and installer on Windows.

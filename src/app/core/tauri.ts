@@ -194,6 +194,29 @@ export const Api = {
   async defaultOutputDir(): Promise<string> {
     return isTauri() ? tInvoke('default_output_dir') : '';
   },
+  async templatesRead(): Promise<string> { return isTauri() ? tInvoke('templates_read') : LS('vedit.templates') ?? ''; },
+  async templatesWrite(json: string): Promise<void> { if (isTauri()) await tInvoke('templates_write', { json }); else LSset('vedit.templates', json); },
+  async pickTextOpen(ext: string, label: string): Promise<{ name: string; text: string } | null> {
+    if (!isTauri()) { const f = await pickBrowserFiles('.' + ext + ',.json', false); return f[0] ? { name: f[0].name, text: await f[0].text() } : null; }
+    const r = (await dOpen({ multiple: false, filters: [{ name: label, extensions: [ext, 'json'] }] })) as string | null;
+    if (!r) return null;
+    return { name: r.split(/[\\/]/).pop() || r, text: await (await fetch(convertFileSrc(r))).text() };
+  },
+  /** Looks for files by name in a folder and its subfolders ("" where not found). */
+  async findFiles(dir: string, names: string[]): Promise<string[]> {
+    return isTauri() ? tInvoke('find_files', { dir, names }) : names.map(() => '');
+  },
+  async copyFile(from: string, to: string): Promise<void> {
+    if (!isTauri()) throw new Error('Collect project needs the V Edit desktop app.');
+    await tInvoke('copy_file', { from, to });
+  },
+  /** "" when V Edit can save in the folder, else a plain message. */
+  async checkWritable(dir: string): Promise<string> {
+    return isTauri() ? tInvoke('check_writable', { dir }) : '';
+  },
+  async openPath(path: string): Promise<void> {
+    if (isTauri()) await tInvoke('open_path', { path });
+  },
   async reveal(path: string): Promise<void> {
     if (isTauri()) await tInvoke('reveal_in_folder', { path });
   },

@@ -6,10 +6,12 @@
     <button class="ib" (click)="newProject()" title="New project (Ctrl+N)" aria-label="New project"><ve-icon name="new" /></button>
     <button class="ib" (click)="open()" title="Open project (Ctrl+O)" aria-label="Open project"><ve-icon name="open" /></button>
     <button class="ib" (click)="store.save()" title="Save (Ctrl+S) · Save as: Ctrl+Shift+S" aria-label="Save"><ve-icon name="save" /></button>
+    <button class="ib" (click)="fileMenu($event)" title="More: Save as, Collect project, Find missing files, subtitles" aria-label="More file actions">⋯</button>
   </div>
   <div class="grp">
     <button class="ib" [disabled]="!store.canUndo()" (click)="store.undo()" title="Undo (Ctrl+Z)" aria-label="Undo"><ve-icon name="undo" /></button>
     <button class="ib" [disabled]="!store.canRedo()" (click)="store.redo()" title="Redo (Ctrl+Y)" aria-label="Redo"><ve-icon name="redo" /></button>
+    <button class="ib hist" [disabled]="!store.canUndo()" (click)="historyMenu($event)" title="Undo list: the last 50 changes. Click one to go back to before it" aria-label="Undo list">▾</button>
   </div>
   <button class="ghost imp" (click)="importMedia()" title="Import media (Ctrl+I)"><ve-icon name="plus" [size]="14" /> Import</button>
   <span class="sp"></span>
@@ -18,8 +20,7 @@
   <span class="sp"></span>
   <button class="ib" (click)="openSettings('look')" title="Settings: colour theme, size, hover help" aria-label="Settings"><ve-icon name="adjust" /></button>
   <button class="ib" (click)="openSettings('keys')" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><ve-icon name="key" /></button>
-  @if (renderingNow()) { <button class="chip act" (click)="exportOpen.set(true)">Rendering… {{ progress() }}</button> }
-  <button class="pri exp" (click)="exportOpen.set(true)" title="Export (Ctrl+E)"><ve-icon name="export" [size]="15" /> Export</button>
+  <button class="pri exp" [class.run]="exporter.busy()" (click)="exportOpen.set(true)" title="Export (Ctrl+E)">@if (exporter.busy()) { <i class="fill" [style.width.%]="pct()"></i><span class="spin"></span> Exporting {{ progress() }} } @else { <ve-icon name="export" [size]="15" /> Export }</button>
 </header>
 
 <div class="bn">
@@ -52,6 +53,7 @@
         @case ('transitions') { <ve-transition-gallery /> }
         @case ('effects') { <ve-fx-gallery /> }
         @case ('shorts') { <ve-shorts /> }
+        @case ('templates') { <ve-templates /> }
       }
     </div>
   </section>
@@ -88,4 +90,7 @@
   <div class="dragghost" [style.left.px]="md.x + 14" [style.top.px]="md.y + 10">{{ md.kind === 'audio' ? '♪' : md.kind === 'image' ? '▣' : '▶' }} {{ md.name }}</div>
 }
 
+@if (tp.drag(); as g) { <div class="dragghost" [style.left.px]="g.x + 14" [style.top.px]="g.y + 10">▦ {{ g.t.name }} · drop on an item</div> }
+
+<ve-menu-host />
 <ve-dialog-host />

@@ -75,6 +75,7 @@ export interface Clip extends Movable, PicTools {
   boxX: number; // box centre, 0..1 of the frame
   boxY: number;
   boxW: number; // box width, 0.05..1.5 of the frame width
+  boxAr?: number; // box shape (width / height); 0 or missing = the picture's own shape
   volPts?: VolPoint[] | null; // volume points inside the clip (timeline seconds from clip start)
 }
 export interface VolPoint { t: number; v: number }
@@ -200,6 +201,10 @@ export interface Project {
   /** effects layer: effects over all the video for a stretch of time */
   fx?: Fx[];
   fxLocked?: boolean;
+  /** timeline rows folded away for now (view only: they still play and export) */
+  hidden?: string[];
+  /** saved timeline views (which rows are folded) */
+  views?: { name: string; hidden: string[] }[];
 }
 
 export type Aspect = '16:9' | '9:16' | '1:1' | '4:5';

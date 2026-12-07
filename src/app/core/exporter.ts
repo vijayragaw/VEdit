@@ -1,4 +1,5 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal } from '@angular/core';
+import { Dialogs } from '../ui/dialog';
 import { Api, FfStatus, JobView } from './tauri';
 import { Store } from './store';
 import { Clip, Short, uid, lineMotion, lineStyle, ratioOf } from './models';
@@ -8,7 +9,7 @@ import { leakLayer, shapePath, transDef } from './transitions';
 import { Movable } from './motion';
 import { maskPng } from './cutout';
 import { LOOP_SECONDS, fxDef, loopFrames } from './effects';
-import { effEnd, timed, titleAsLyric, toSrt } from './lyrics';
+import { effEnd, timed, titleAsLyric, toLrc, toSrt } from './lyrics';
 import { dirname, isSeeThrough, join } from './pathutil';
 import { Lyric, LyricStyle, projectStyles, trackOf } from './models';
 
@@ -19,6 +20,8 @@ export interface ExportSettings {
   encoder: 'cpu' | 'gpu';
   shape: 'project' | 'wide' | 'tall' | 'square' | 'portrait';
   outDir: string;
+  /** YouTube loudness: -14 LUFS */
+  loudness: boolean;
 }
 
 const CRF = { fast: 24, standard: 20, high: 16 };
@@ -30,9 +33,55 @@ export class Exporter {
   readonly jobs = signal<JobView[]>([]);
   readonly ff = signal<FfStatus>({ ok: true, version: '', hw: [] });
   readonly prep = signal('');
-  readonly settings = signal<ExportSettings>({ res: 1080, fps: 30, quality: 'standard', encoder: 'cpu', shape: 'project', outDir: '' });
+  readonly settings = signal<ExportSettings>({ res: 1080, fps: 30, quality: 'standard', encoder: 'cpu', shape: 'project', outDir: '', loudness: false });
   readonly can4k = computed(() => this.ff().hw.length > 0 || (navigator.hardwareConcurrency || 2) >= 8);
   readonly working = computed(() => this.jobs().some((j) => j.status === 'running' || j.status === 'queued'));
+  /** true from the click until the render is finished: export buttons stay off meanwhile */
+  readonly busy = computed(() => !!this.prep() || this.working());
+  readonly active = computed(() => this.jobs().find((j) => j.status === 'running') ?? this.jobs().find((j) => j.status === 'queued') ?? null);
+  /** ids of the jobs started by the last export click (for the "done" card) */
+  readonly batch = signal<string[]>([]);
+  readonly result = computed(() => {
+    if (this.busy()) return null;
+    const js = this.jobs().filter((j) => this.batch().includes(j.id));
+    return js.length ? js : null;
+  });
+  readonly now = signal(Date.now() / 1000);
+  private dialogs = inject(Dialogs);
+  private tick = 0;
+  constructor() {
+    effect(() => {
+      const w = this.working();
+      if (w && !this.tick) this.tick = window.setInterval(() => this.now.set(Date.now() / 1000), 1000);
+      if (!w && this.tick) { clearInterval(this.tick); this.tick = 0; }
+    });
+  }
+  /** seconds passed and (estimated) left for a running job */
+  times(j: JobView): { passed: number; left: number } {
+    const passed = j.startedAt ? Math.max(0, this.now() - j.startedAt) : 0;
+    const p = j.progress;
+    const left = p > 1 && p < 100 ? (passed * (100 - p)) / p : -1;
+    return { passed, left };
+  }
+  async cancelAll() {
+    const n = this.jobs().filter((j) => j.status === 'running' || j.status === 'queued').length;
+    if (!n) return;
+    if (!(await this.dialogs.confirm('Stop exporting?', n > 1 ? `${n} videos are waiting or rendering. They will all stop and the half-made file is removed.` : 'The render stops and the half-made file is removed.', 'Stop export'))) return;
+    for (const j of this.jobs()) if (j.status === 'running' || j.status === 'queued') await Api.queueCancel(j.id);
+  }
+  /** Tests the output folder before anything is rendered. */
+  private async folderOk(): Promise<void> {
+    const dir = this.settings().outDir;
+    if (!dir) throw new Error('Choose an output folder first.');
+    const msg = await Api.checkWritable(dir);
+    if (!msg) return;
+    const r = await this.dialogs.ask({ title: 'Cannot save in this folder', text: msg, safe: 'ok',
+      buttons: [{ id: 'ok', label: 'OK', kind: 'plain' }, { id: 'pick', label: 'Choose another folder', kind: 'primary' }, { id: 'def', label: 'Use V Edit exports folder', kind: 'plain' }] });
+    if (r === 'pick') { await this.chooseFolder(); if (this.settings().outDir !== dir) return this.folderOk(); }
+    if (r === 'def') { this.set({ outDir: await Api.defaultOutputDir() }); if (this.settings().outDir !== dir) return this.folderOk(); }
+    throw new Error('');
+  }
+  private begin() { this.batch.set([]); }
 
   async init() {
     this.ff.set(await Api.ffmpegStatus());
@@ -180,10 +229,11 @@ export class Exporter {
       id, name: o.name, output, width: W, height: H, fps: s.fps, start: o.start, end: o.end,
       encoder: this.encoderName(), crf: CRF[s.quality], audioBitrateK: 192, still: !!o.still,
       globalFade: o.short ? 0 : d.globalFade, clips: rclips, overlays, visualizer: d.visualizer ?? null,
-      fx: await this.fxList(id, W, H, o.start, o.end), beatPeriod: this.store.beatGrid()?.period ?? 0, beatPhase: (this.store.beatGrid()?.phase ?? 0) - o.start,
+      fx: await this.fxList(id, W, H, o.start, o.end), loudnorm: this.settings().loudness, beatPeriod: this.store.beatGrid()?.period ?? 0, beatPhase: (this.store.beatGrid()?.phase ?? 0) - o.start,
     };
     this.prep.set('');
     await Api.queueAdd(req);
+    this.batch.update((b) => [...b, id]);
   }
 
   /** Effects in the exported part (times from its start); particle loops are drawn here as frames. */
@@ -240,7 +290,7 @@ export class Exporter {
       hasAudio, audioOn: c.audioOn && !trackMuted, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
       transitionIn: c.transitionIn as ({ kind: string; duration: number; frames?: string } | null), transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
       speed: kind === 'image' ? 1 : c.speed || 1, zoom: c.zoom || 1, panX: c.panX ?? 0.5, panY: c.panY ?? 0.5, darkness: c.darkness || 0,
-      pip: !!c.pip, boxX: c.boxX ?? 0.5, boxY: c.boxY ?? 0.5, boxW: c.boxW ?? 0.4,
+      pip: !!c.pip, boxX: c.boxX ?? 0.5, boxY: c.boxY ?? 0.5, boxW: c.boxW ?? 0.4, boxAr: c.pip ? c.boxAr ?? 0 : 0,
       volPts: (c.volPts ?? []).slice().sort((a, b) => a.t - b.t),
       ...(c.motionOff ? { keys: [], animIn: null, animOut: null, animLoop: null } : { keys: (c.keys ?? []).slice().sort((a, b) => a.t - b.t), animIn: c.animIn ?? null, animOut: c.animOut ?? null, animLoop: c.animLoop ?? null }),
     };
@@ -253,6 +303,10 @@ export class Exporter {
 
   async exportFull(test = false) {
     try {
+      if (this.busy()) return;
+      this.begin();
+      this.prep.set('Preparing');
+      await this.folderOk();
       const d = this.store.doc();
       const end = Math.max(contentEnd(d), 0);
       if (end < 0.1) throw new Error('Nothing to export yet. Add clips to the timeline first.');
@@ -267,6 +321,10 @@ export class Exporter {
   /** Export only part of the project (from/to in seconds). */
   async exportRange(from: number, to: number) {
     try {
+      if (this.busy()) return;
+      this.begin();
+      this.prep.set('Preparing');
+      await this.folderOk();
       const d = this.store.doc();
       const end = Math.min(to, contentEnd(d));
       if (!(end - from >= 0.5)) throw new Error('Choose a part that is at least half a second long.');
@@ -278,6 +336,10 @@ export class Exporter {
   }
   async exportShorts(ids: string[]) {
     try {
+      if (this.busy()) return;
+      this.begin();
+      this.prep.set('Preparing');
+      await this.folderOk();
       const d = this.store.doc();
       for (const id of ids) {
         const sh = d.shorts.find((x) => x.id === id);
@@ -290,6 +352,10 @@ export class Exporter {
   }
   async exportStill() {
     try {
+      if (this.busy()) return;
+      this.begin();
+      this.prep.set('Preparing');
+      await this.folderOk();
       const tall = this.shapeTall();
       const t = this.store.time();
       await this.queue({ name: this.store.doc().name + ' (thumbnail)', base: this.store.doc().name + '-thumbnail', tall, start: t, end: t + 0.1, still: true, ext: 'png' });
@@ -306,8 +372,19 @@ export class Exporter {
       this.store.notify('Subtitle file saved');
     } catch (e) { this.fail(e); }
   }
+  async exportLrc() {
+    try {
+      const d = this.store.doc();
+      if (!timed(d.lyrics).length) throw new Error('No lyric lines have a start time yet.');
+      const p = await Api.pickTextSave(d.name, 'lrc');
+      if (!p) return;
+      await Api.writeText(p, toLrc(d.lyrics, this.store.duration(), d.name));
+      this.store.notify('Lyrics file (.lrc) saved');
+    } catch (e) { this.fail(e); }
+  }
   private fail(e: unknown) {
     this.prep.set('');
-    this.store.notify(e instanceof Error ? e.message : String(e), 'error');
+    const m = e instanceof Error ? e.message : String(e);
+    if (m) this.store.notify(m, 'error');
   }
 }

@@ -44,6 +44,21 @@ export function toSrt(ls: Lyric[], total: number, includeSub: boolean): string {
   );
 }
 
+/** .lrc lyrics file (music players show the line at its time; an empty line where a line ends before the next). */
+export function toLrc(ls: Lyric[], total: number, title = ''): string {
+  const tm = (t: number) => { const cs = Math.round(t * 100); return `[${String(Math.floor(cs / 6000)).padStart(2, '0')}:${String(Math.floor((cs % 6000) / 100)).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}]`; };
+  const out: string[] = [];
+  if (title) out.push(`[ti:${title}]`);
+  out.push('[re:V Edit]');
+  const list = timed(ls);
+  list.forEach((l, i) => {
+    out.push(tm(l.start!) + l.text.split('|').map((x) => x.trim()).join(' / '));
+    const e = effEnd(ls, l, total), nx = list[i + 1]?.start;
+    if (nx == null || nx - e > 0.5) out.push(tm(e));
+  });
+  return out.join('\n') + '\n';
+}
+
 const parseTs = (s: string) => {
   const m = s.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
   return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4].padEnd(3, '0').slice(0, 3) / 1000 : null;

@@ -14,6 +14,17 @@ export const THEMES: { id: ThemeId; name: string; bg: string; ac: string; ink: s
 
 export interface Shortcut { id: string; label: string; keys: string; group: string }
 /** Every keyboard shortcut. `keys` is the default; people can change any of them. */
+/** default state of each 2.2.0 switch */
+export const FLAG_DEFAULTS = {
+  clipsStop: true, // clips stop at their neighbours instead of sliding over them
+  guideCenter: true, // centre lines + snap on the player
+  guideSmart: true, // lines to other items' edges and centres
+  guideReadout: true, // X / Y % while dragging
+  guideGrid: false, // rule-of-thirds grid
+  guideSafe: false, // Shorts / Reels safe area
+  proxy: false, // smooth preview copies for big videos
+};
+
 export const SHORTCUTS: Shortcut[] = [
   { id: 'play', label: 'Play or pause', keys: 'Space', group: 'Play' },
   { id: 'back1', label: 'Back 1 second', keys: 'ArrowLeft', group: 'Play' },
@@ -26,7 +37,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'full', label: 'Full-screen preview on or off', keys: 'F', group: 'Play' },
   { id: 'end', label: 'Go to end', keys: 'End', group: 'Play' },
   { id: 'split', label: 'Split at playhead', keys: 'S', group: 'Edit' },
-  { id: 'loop', label: 'Repeat clip on or off', keys: 'L', group: 'Edit' },
+  { id: 'loop', label: 'Repeat clip on or off', keys: 'Shift+L', group: 'Edit' },
   { id: 'delete', label: 'Delete selected (or the picked part of the music)', keys: 'Delete', group: 'Edit' },
   { id: 'duplicate', label: 'Duplicate', keys: 'Ctrl+D', group: 'Edit' },
   { id: 'copy', label: 'Copy', keys: 'Ctrl+C', group: 'Edit' },
@@ -34,7 +45,15 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'undo', label: 'Undo', keys: 'Ctrl+Z', group: 'Edit' },
   { id: 'redo', label: 'Redo', keys: 'Ctrl+Y', group: 'Edit' },
   { id: 'addText', label: 'Add text at playhead', keys: 'T', group: 'Edit' },
-  { id: 'key', label: 'Add a keyframe at the playhead (selected picture or text)', keys: 'K', group: 'Edit' },
+  { id: 'key', label: 'Add a keyframe at the playhead (selected picture or text)', keys: 'Shift+K', group: 'Edit' },
+  { id: 'jklJ', label: 'J: step back', keys: 'J', group: 'Play' },
+  { id: 'jklK', label: 'K: stop', keys: 'K', group: 'Play' },
+  { id: 'jklL', label: 'L: play (press again for 2×, 4×)', keys: 'L', group: 'Play' },
+  { id: 'selAfter', label: 'Select everything after the playhead', keys: 'Ctrl+ArrowRight', group: 'Edit' },
+  { id: 'selAll', label: 'Select all on the timeline', keys: 'Ctrl+A', group: 'Edit' },
+  { id: 'ripple', label: 'Ripple delete (delete and close the gap)', keys: 'Shift+Delete', group: 'Edit' },
+  { id: 'zoomFit', label: 'Zoom to fit the project', keys: 'Shift+Z', group: 'Edit' },
+  { id: 'zoomSel', label: 'Zoom to the selection', keys: 'Z', group: 'Edit' },
   { id: 'tapStart', label: 'Lyrics: tap line start', keys: 'Enter', group: 'Lyrics' },
   { id: 'tapEnd', label: 'Lyrics: tap line end', keys: 'E', group: 'Lyrics' },
   { id: 'tapWord', label: 'Lyrics: tap word', keys: 'W', group: 'Lyrics' },
@@ -83,6 +102,10 @@ export class Settings {
   /** beat marks (and snapping to beats) */
   readonly beatShow = signal(true);
   readonly keys = signal<Record<string, string>>({});
+  /** on/off switches added in 2.2.0 (missing = default) */
+  readonly flags = signal<Record<string, boolean>>({});
+  flag(name: keyof typeof FLAG_DEFAULTS): boolean { return this.flags()[name] ?? FLAG_DEFAULTS[name]; }
+  setFlag(name: keyof typeof FLAG_DEFAULTS, v: boolean) { this.flags.set({ ...this.flags(), [name]: v }); this.save(); }
 
   constructor() {
     try {
@@ -94,11 +117,12 @@ export class Settings {
       this.voiceShow.set(s.voiceShow !== false);
       this.beatShow.set(s.beatShow !== false);
       if (s.keys && typeof s.keys === 'object') this.keys.set(s.keys);
+      if (s.flags && typeof s.flags === 'object') this.flags.set(s.flags);
     } catch { /* first run */ }
     this.apply();
   }
   private save() {
-    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), autoFill: this.autoFill(), voiceShow: this.voiceShow(), beatShow: this.beatShow(), keys: this.keys() }));
+    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), autoFill: this.autoFill(), voiceShow: this.voiceShow(), beatShow: this.beatShow(), keys: this.keys(), flags: this.flags() }));
     this.apply();
   }
   apply() {

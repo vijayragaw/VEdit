@@ -37,12 +37,14 @@ import { Api, JobView } from '../core/tauri';
       <option value="gpu" [disabled]="!ex.ff().hw.length" [selected]="s().encoder === 'gpu'">GPU {{ ex.ff().hw.length ? '(' + ex.ff().hw[0].replace('h264_','') + ', falls back to CPU)' : '(not available)' }}</option></select></div>
   @if (s().res === 2160) { <p class="mute small">4K renders slowly and uses a lot of memory. A GPU encoder helps.</p> }
 
+  <label class="chk" title="Makes the whole video as loud as YouTube plays it (-14 LUFS), so YouTube does not turn it down and quiet songs are not too soft. Off keeps your mix as it is"><input type="checkbox" [checked]="s().loudness" (change)="ex.set({ loudness: $any($event.target).checked })" /> YouTube loudness (−14 LUFS)</label>
+
   <div class="sec">Output folder</div>
   <div class="row"><input readonly [value]="s().outDir" placeholder="Choose a folder" aria-label="Output folder" style="flex:1" /><button (click)="ex.chooseFolder()">Browse…</button></div>
 
   <div class="sec">Export</div>
   <div class="row col">
-    <button class="pri big" (click)="ex.exportFull(false)" [disabled]="busy()">Export full video (MP4)</button>
+    <button class="pri big" (click)="ex.exportFull(false)" [disabled]="busy()">{{ busy() ? 'Exporting…' : 'Export full video (MP4)' }}</button>
     <button (click)="ex.exportFull(true)" [disabled]="busy()" title="Renders only the first 20 seconds so you can check fonts, logo and quality quickly">Test export (first 20 s)</button>
   </div>
   <div class="part">
@@ -52,7 +54,27 @@ import { Api, JobView } from '../core/tauri';
     <input class="t" [value]="to()" (change)="to.set($any($event.target).value)" placeholder="end" aria-label="Export to" />
     <button class="sm" (click)="part()" [disabled]="busy()">Export part</button>
   </div>
-  @if (ex.prep()) { <p class="mute small">{{ ex.prep() }}…</p> }
+  @if (ex.prep()) {
+    <div class="load"><div class="r1"><span class="spin"></span><b>{{ ex.prep() }}…</b></div><div class="bar ind"><i></i></div></div>
+  } @else if (ex.active(); as j) {
+    <div class="load">
+      <div class="r1"><span class="spin"></span><b>{{ j.status === 'queued' ? 'Waiting…' : 'Rendering ' + j.progress.toFixed(0) + '%' }}</b><span class="nm mute small">{{ j.name }}</span>
+        <button class="sm danger" (click)="ex.cancelAll()">Cancel</button></div>
+      <div class="bar"><i [style.width.%]="j.progress"></i></div>
+      @if (j.status === 'running') { <div class="mute small">{{ clock(ex.times(j).passed) }} passed · {{ ex.times(j).left < 0 ? 'working out time left' : 'about ' + clock(ex.times(j).left) + ' left' }}</div> }
+    </div>
+  } @else if (ex.result(); as rs) {
+    @for (j of rs; track j.id) {
+      @if (j.status === 'done') {
+        <div class="load ok"><div class="r1"><b>✓ Finished</b><span class="nm mute small" [title]="j.output">{{ j.output }}</span></div>
+          <div class="row"><button class="sm pri" (click)="api.openPath(j.output)">▶ Play</button><button class="sm" (click)="api.reveal(j.output)">Show in folder</button><button class="sm ghost" (click)="ex.batch.set([])">Export again</button></div></div>
+      } @else if (j.status === 'failed') {
+        <div class="load bad"><div class="r1"><b>Export failed</b><span class="nm mute small">{{ j.name }}</span></div>
+          <div class="err small">{{ j.error.split('\n\nDetails:')[0] }}</div>
+          <div class="row"><button class="sm" (click)="ex.batch.set([])">OK</button></div></div>
+      }
+    }
+  }
 
   <div class="sec">Shorts ({{ store.doc().shorts.length }})</div>
   @if (store.doc().shorts.length) {
@@ -69,6 +91,7 @@ import { Api, JobView } from '../core/tauri';
   <div class="row">
     <button (click)="ex.exportStill()" [disabled]="busy()" title="Saves the frame at the playhead as a PNG, with lyrics and logo">Save thumbnail (PNG)</button>
     <button (click)="ex.exportSrt()" title="Subtitle file for YouTube captions">Subtitles (.srt)</button>
+    <button (click)="ex.exportLrc()" title="Timed lyrics for music players">Lyrics (.lrc)</button>
   </div>
 
   <div class="sec">Render queue
@@ -99,6 +122,12 @@ import { Api, JobView } from '../core/tauri';
     .status.bad{color:var(--err)}.status.bad .dot{background:var(--err)}
     .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.col{flex-direction:column;align-items:stretch}
     .big{padding:9px}
+    .load{border:1px solid var(--ac);background:var(--bg2);border-radius:8px;padding:9px;margin-top:8px;display:grid;gap:6px}
+    .load.ok{border-color:#2c6b52}.load.bad{border-color:var(--err)}
+    .spin{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--ac);border-radius:50%;animation:sp .8s linear infinite;flex:none}
+    @keyframes sp{to{transform:rotate(360deg)}}
+    .bar.ind i{width:35%;animation:ind 1.1s ease-in-out infinite}
+    @keyframes ind{0%{margin-left:-35%}100%{margin-left:100%}}
     .part{display:flex;gap:6px;align-items:center;margin-top:8px}.part .t{width:72px}
     .chk{display:flex;gap:6px;align-items:center;padding:2px 0}
     .job{border:1px solid var(--line);background:var(--bg2);border-radius:8px;padding:8px;margin-bottom:6px;display:grid;gap:5px}
@@ -118,7 +147,8 @@ export class ExportPanel {
   to = signal('');
   logOf = signal('');
   s = computed(() => this.ex.settings());
-  busy = computed(() => !!this.ex.prep());
+  busy = computed(() => this.ex.busy());
+  clock(sec: number) { if (sec < 0) return '…'; const m = Math.floor(sec / 60), x = Math.floor(sec % 60); return m + ':' + String(x).padStart(2, '0'); }
   pickedList = () => this.store.doc().shorts.filter((x) => this.picked().has(x.id)).map((x) => x.id);
   toggle(id: string) { const n = new Set(this.picked()); n.has(id) ? n.delete(id) : n.add(id); this.picked.set(n); }
   all() { this.picked.set(new Set(this.store.doc().shorts.map((x) => x.id))); }

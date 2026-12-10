@@ -41,7 +41,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA2RDIxMzY4MkY3NjY0OTMKUldTVFpIWXZhQlBTQmp2ZnFKRHh1eWx3OE0vVDBFY3Axb1VvbVQ0aG5PQURrR3diQUNWbmVlMm4K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg5RUY5QjNENUI3RDY4QkYKUldTL2FIMWJQWnZ2aWRMdG45eVpVV1NwUU5yMUVEVy9WOTFzZ3UzNmpNTk1taE80cm95VW9Wb04K",
       "endpoints": ["https://github.com/vijayragaw/VEdit/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }

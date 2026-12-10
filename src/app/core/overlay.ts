@@ -5,6 +5,7 @@ import { Motion, Movable, NO_MOTION, applyMotion, hasMotion, motionAt } from './
  * Tamil shaping is done by the browser engine (correct vowel signs and conjuncts).
  */
 import { Api } from './tauri';
+import { Sprite, TextFx, drawTextFx, drawTextHold } from './textfx';
 import { Branding, Card, EnterAnim, Lyric, LyricStyle } from './models';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -167,10 +168,15 @@ export function animWindows(ly: Lyric, st: LyricStyle, L: Layout, start: number,
     else out.push([s0, s0 + 0.001]); // the moment a line appears
   });
   if (st.exit !== 'none') out.push([end - Math.max(0.05, st.exitDur), end]);
+  if (st.fxIn && st.fxIn.on !== false) out.push([start, start + Math.max(0.05, st.fxIn.dur)]);
+  if (st.fxOut && st.fxOut.on !== false && isFinite(end)) out.push([end - Math.max(0.05, st.fxOut.dur), end]);
+  if (st.hold && st.hold.on !== false) out.push([start, end]);
   return out;
 }
 
 export interface DrawOpts {
+  /** inside: draw the plain text without text effects (used to make the effect's picture) */
+  noFx?: boolean;
   originX?: number; // subtract from positions (for cropped PNGs)
   originY?: number;
   noAnim?: boolean; // draw the fully shown line (thumbnails in pickers)
@@ -193,6 +199,20 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
   const ox = o.originX ?? 0, oy = o.originY ?? 0;
   ctx.save();
   if (o.mo && o.mo !== NO_MOTION) applyMotion(ctx, o.mo, L.xc - ox, L.yc - oy, o.W ?? 1920, o.H ?? 1080);
+  // text effects: the text is drawn once on its own, then broken up / waved / hidden by the effect
+  if (!o.noAnim && !o.noFx) {
+    const fxa = activeFx(st, t, start, end);
+    if (fxa) {
+      const W = o.W ?? ctx.canvas.width, H = o.H ?? ctx.canvas.height;
+      const S = textSprite(L, ly, st, t, start, end, W, H, fxa.mode === 'hold');
+      const key = ly.id + '|' + ly.text + '|' + JSON.stringify(st) + '|' + L.fs;
+      ctx.translate(-ox, -oy);
+      if (fxa.mode === 'hold') drawTextHold(ctx, S, st.hold!, t);
+      else drawTextFx(ctx, S, fxa.fx!, fxa.p, fxa.mode === 'out', key, W, H, t - start);
+      ctx.restore();
+      return;
+    }
+  }
   if (L.sx !== 1 || L.sy !== 1) {
     // width / height stretch about the centre of the text
     ctx.translate(L.xc - ox, L.yc - oy); ctx.scale(L.sx, L.sy); ctx.translate(-(L.xc - ox), -(L.yc - oy));
@@ -310,6 +330,30 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
   ctx.restore();
 }
 
+/** Which text effect runs at time t: way in, way out, or the look while on screen (null = none). */
+export function activeFx(st: LyricStyle, t: number, start: number, end: number): { mode: 'in' | 'out' | 'hold'; fx?: TextFx; p: number } | null {
+  const fi = st.fxIn && st.fxIn.on !== false ? st.fxIn : null, fo = st.fxOut && st.fxOut.on !== false ? st.fxOut : null;
+  if (fi && t < start + Math.max(0.05, fi.dur)) return { mode: 'in', fx: fi, p: Math.max(0, (t - start) / Math.max(0.05, fi.dur)) };
+  if (fo && isFinite(end) && t > end - Math.max(0.05, fo.dur)) return { mode: 'out', fx: fo, p: Math.min(1, (t - (end - Math.max(0.05, fo.dur))) / Math.max(0.05, fo.dur)) };
+  if (st.hold && st.hold.on !== false) return { mode: 'hold', p: 1 };
+  return null;
+}
+const sprites = new Map<string, Sprite>();
+/** The text on its own canvas: fully shown (for in / out effects), or as it is now (for looks that last). */
+function textSprite(L: Layout, ly: Lyric, st: LyricStyle, t: number, start: number, end: number, W: number, H: number, live: boolean): Sprite {
+  const key = ly.id + '|' + ly.text + '|' + JSON.stringify(st) + '|' + L.fs + '|' + W + 'x' + H;
+  if (!live) { const hit = sprites.get(key); if (hit) return hit; }
+  const vb = visBox(L), m = L.fs * 0.45;
+  const x = Math.floor(vb.x - m), y = Math.floor(vb.y - m), w = Math.ceil(vb.w + m * 2), h = Math.ceil(vb.h + m * 2);
+  const c = document.createElement('canvas');
+  c.width = Math.max(2, w); c.height = Math.max(2, h);
+  drawLyricAt(c.getContext('2d')!, L, ly, st, live ? t : end - 0.001, start, live ? end : Infinity, { originX: x, originY: y, noAnim: !live, noFx: true, W, H });
+  const lines = L.lines.filter((l) => !l.sub).map((l) => ({ y: l.y - y, x0: L.xc - l.width / 2 - x, w: l.width }));
+  const S: Sprite = { c, x, y, w: c.width, h: c.height, fs: L.fs, lines };
+  if (!live) { if (sprites.size > 60) sprites.delete(sprites.keys().next().value!); sprites.set(key, S); }
+  return S;
+}
+
 /** Fill of one word: accent colour for *starred* words, line-2 colour, gradient, or the plain colour. */
 function wordFill(ctx: CanvasRenderingContext2D, l: Line, w: WordBox, st: LyricStyle, ly: Lyric, lfs: number, px: number, py: number, lineX: number, lineW: number): string | CanvasGradient {
   if (w.accent) return st.accentColor || '#ffd54a';
@@ -367,6 +411,9 @@ export function motionBand(L: Layout, mv: Movable, start: number, end: number, W
   return { x: 0, y, w: W, h: ye - y };
 }
 
+/** dust, petals and other effects that leave the text's own strip */
+export function hasTextFx(st: LyricStyle) { return !!((st.fxIn && st.fxIn.on !== false) || (st.fxOut && st.fxOut.on !== false) || (st.hold && st.hold.on !== false)); }
+
 export interface FrameSeq { x: number; y: number; w: number; h: number; frames: { b64: string; dur: number }[] }
 
 /**
@@ -377,14 +424,14 @@ export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, sta
   const probe = document.createElement('canvas').getContext('2d')!;
   const L = layoutLyric(probe, ly, st, W, H);
   const moving = hasMotion(mv);
-  // text that moves can go anywhere, so its frames cover the whole picture
-  const band = moving ? motionBand(L, mv!, start, end, W, H) : lyricBand(L, W, H);
+  // text that moves (or flies apart as dust or petals) can go anywhere, so its frames cover the whole picture
+  const band = moving || hasTextFx(st) ? (moving && !hasTextFx(st) ? motionBand(L, mv!, start, end, W, H) : { x: 0, y: 0, w: W, h: H }) : lyricBand(L, W, H);
   const c = document.createElement('canvas');
   c.width = band.w; c.height = band.h;
   const g = c.getContext('2d')!;
   const ts = new Set<number>([start]);
   const step = 1 / Math.max(10, Math.min(60, fps));
-  let budget = 900;
+  let budget = st.hold && st.hold.on !== false ? 100000 : 1800;
   if (moving) {
     // moving the whole time: a frame every step (coarser for very long texts)
     const st2 = Math.max(step, (end - start) / 2400);

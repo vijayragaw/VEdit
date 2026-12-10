@@ -33,7 +33,17 @@
 }
 </div>
 
-<main class="work" [style.grid-template-rows]="'minmax(0,1fr) 5px ' + tlHeight() + 'px'">
+@if (view() === 'thumb') {
+<main class="work full" data-page="thumb"><ve-thumb-editor /></main>
+} @else if (view() === 'export') {
+<main class="work full" data-page="export">
+  <div class="exppage">
+    <div class="ep-l"><ve-preview /></div>
+    <div class="ep-r"><h2>Export</h2><ve-export /></div>
+  </div>
+</main>
+} @else {
+<main class="work" [attr.data-page]="view()" [style.grid-template-rows]="'minmax(0,1fr) 5px ' + tlHeight() + 'px'">
   <nav class="rail" role="tablist" aria-label="Tools">
     @for (t of leftTabs; track t.id) {
       <button role="tab" [class.on]="leftTab() === t.id" [attr.aria-selected]="leftTab() === t.id" (click)="leftTab.set(t.id)" [title]="t.label + ' (' + t.key + ')'">
@@ -42,8 +52,9 @@
     }
   </nav>
   <section class="pn left">
-    <div class="phead">{{ tabLabel() }}</div>
+    <div class="phead">{{ view() === 'audio' ? 'Mixer' : tabLabel() }}</div>
     <div class="pbody">
+      @if (view() === 'audio') { <ve-mixer /> } @else {
       @switch (leftTab()) {
         @case ('media') { <ve-library /> }
         @case ('lyrics') { <ve-lyrics /> }
@@ -55,18 +66,33 @@
         @case ('shorts') { <ve-shorts /> }
         @case ('templates') { <ve-templates /> }
       }
+      }
     </div>
   </section>
-  <section class="center"><ve-preview /></section>
+  <section class="center"><ve-preview />
+    @if (view() === 'colour') {
+      <button type="button" class="before" (pointerdown)="store.noGrade.set(true)" (pointerup)="store.noGrade.set(false)" (pointerleave)="store.noGrade.set(false)" title="Hold to see the clips without their colour grade">Hold: Before</button>
+    }
+  </section>
   <section class="pn right"><ve-inspector /></section>
   <div class="split" (pointerdown)="startResize($event)" role="separator" aria-orientation="horizontal" title="Drag to resize the timeline"></div>
   <section class="tl"><ve-timeline /></section>
 </main>
+}
 
 <footer class="status">
   <span>{{ store.busy() || 'Ready' }}</span>
   <span class="sp"></span>
-  <button class="keys" (click)="openSettings('keys')" title="See and change all shortcuts (?)"><kbd>Space</kbd> play <kbd>S</kbd> split <kbd>T</kbd> add text <kbd>Ctrl+Z</kbd> undo <kbd>?</kbd> all shortcuts</button>
+  @if (pagesOn()) {
+    <nav class="pages" role="tablist" aria-label="Pages">
+      @for (p of pages; track p.id; let i = $index) {
+        <button role="tab" [class.on]="page() === p.id" [attr.aria-selected]="page() === p.id" (click)="goPage(p.id)" [title]="p.label + ': ' + p.tip + ' (Shift+' + (i + 1) + ')'"><ve-icon [name]="p.icon" [size]="14" />{{ p.label }}</button>
+      }
+    </nav>
+  }
+  <button class="keys simple" (click)="settings.setFlag('pages', !pagesOn()); goPage('edit')" [title]="pagesOn() ? 'Simple: everything on one page' : 'Pages: one page for each job, like DaVinci Resolve'">{{ pagesOn() ? 'Simple' : 'Pages' }}</button>
+  <span class="sp"></span>
+  <button class="keys" (click)="openSettings('keys')" title="See and change all shortcuts (?)">@if (!pagesOn()) { <kbd>Space</kbd> play <kbd>S</kbd> split <kbd>T</kbd> add text <kbd>Ctrl+Z</kbd> undo } <kbd>?</kbd> shortcuts</button>
   <span class="mute">Everything runs on this computer. Nothing is uploaded.</span>
 </footer>
 

@@ -1,3 +1,6 @@
+import type { Thumb } from './thumb';
+import type { Spot } from './spot';
+import type { TextFx, TextHold } from './textfx';
 import { Fx } from './effects';
 import { Blend, PicTools } from './cutout';
 import { Movable } from './motion';
@@ -36,6 +39,8 @@ export type TransKind = string;
 export interface Transition {
   kind: TransKind;
   duration: number;
+  /** zoom-through / shape reveal / match cut: the spot and how it moves */
+  spot?: Spot | null;
 }
 
 export interface Track {
@@ -140,6 +145,10 @@ export interface LyricStyle {
   gradDir: 'v' | 'h'; // top to bottom, or left to right
   accentColor: string; // colour of *starred* words
   line2Color: string | null; // colour of the second '|' line (null = same)
+  /** text effects (dust, petals, water…): way in, way out, and a look while on screen */
+  fxIn?: TextFx | null;
+  fxOut?: TextFx | null;
+  hold?: TextHold | null;
 }
 
 /** Delay and animation of one line of a multi-line title. */
@@ -203,6 +212,8 @@ export interface Project {
   fxLocked?: boolean;
   /** timeline rows folded away for now (view only: they still play and export) */
   hidden?: string[];
+  /** thumbnails (Thumbnail page); up to 3 versions for YouTube's Test & compare */
+  thumbs?: Thumb[];
   /** saved timeline views (which rows are folded) */
   views?: { name: string; hidden: string[] }[];
 }

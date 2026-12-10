@@ -1,0 +1,304 @@
+<div class="te">
+  <!-- left: layers / add / designs -->
+  <aside class="left">
+    <div class="tabs" role="tablist">
+      <button role="tab" [class.on]="tab() === 'layers'" (click)="tab.set('layers')">Layers</button>
+      <button role="tab" [class.on]="tab() === 'add'" (click)="tab.set('add')">Add</button>
+      <button role="tab" [class.on]="tab() === 'templates'" (click)="tab.set('templates')">Designs</button>
+    </div>
+    <div class="scroll">
+      @switch (tab()) {
+        @case ('layers') {
+          @if (thumb(); as t) {
+            <div class="row"><label class="mute small">Background</label><input type="color" [value]="t.bg.slice(0, 7)" (change)="edit2bg($any($event.target).value)" aria-label="Background colour" /></div>
+            <div class="layers">
+              @for (l of rows(); track l.id) {
+                <div class="lr" [attr.data-layer]="l.id" [class.sel]="selId() === l.id" [class.hid]="l.hidden" [class.clip]="l.clip" (pointerdown)="rowDown($event, l)" (contextmenu)="layerMenu($event, l)" (dblclick)="rename(l)">
+                  <button type="button" class="ic" (click)="editLayer(l.id, setHidden(!l.hidden))" [title]="l.hidden ? 'Show' : 'Hide'">{{ l.hidden ? '◌' : '👁' }}</button>
+                  <button type="button" class="ic" (click)="editLayer(l.id, setLocked(!l.locked))" [title]="l.locked ? 'Unlock' : 'Lock'">{{ l.locked ? '🔒' : '🔓' }}</button>
+                  <span class="kind">{{ kindIcon(l.kind) }}</span>
+                  <span class="nm">@if (l.clip) { <i class="arr">↳</i> }{{ l.name }}@if (l.group) { <i class="grp">▣</i> }</span>
+                  <button type="button" class="ic" (click)="duplicate(l.id)" title="Duplicate">⧉</button>
+                  <button type="button" class="ic del" (click)="remove(l.id)" title="Delete">✕</button>
+                </div>
+              } @empty { <p class="mute small">No layers yet. Use Add, or pick a design.</p> }
+            </div>
+            <p class="mute small">Drag a layer up or down. The top of the list is in front. Right-click for more (clip to the layer below, group, lock).</p>
+          } @else {
+            <p class="mute small">No thumbnail yet.</p>
+            <button type="button" class="pri" (click)="newVersion()">New thumbnail</button>
+          }
+        }
+        @case ('add') {
+          <div class="sec">Text</div>
+          <div class="grid2">
+            <button type="button" (click)="addText()">+ Title</button>
+            <button type="button" (click)="addEnglish()">+ Small text</button>
+          </div>
+          <div class="sec">Pictures</div>
+          <div class="grid2">
+            <button type="button" (click)="addPicture()">+ Picture file…</button>
+          </div>
+          @if (media().length) {
+            <div class="mute small" style="margin:6px 0 4px">From this project (videos: pick a frame)</div>
+            <div class="mgrid">
+              @for (m of media(); track m.id) {
+                <button type="button" class="mt" (click)="openFrames(m.id)" [title]="m.name">
+                  @if (m.thumb) { <img [src]="toUrl(m.thumb)" alt="" draggable="false" /> } <span>{{ m.kind === 'video' ? '▶ ' : '' }}{{ m.name }}</span></button>
+              }
+            </div>
+          }
+          @if (frameMedia() && store.media(frameMedia()!)?.kind === 'video') {
+            <div class="frames">
+              <div class="mute small">Click a frame, or use the arrows for the exact one</div>
+              <div class="strip">@for (f of strip(); track f.t) { <img [src]="f.url" [class.on]="Math.abs(f.t - frameT()) < 0.01" (click)="frameT.set(f.t); previewFrame()" alt="" draggable="false" [title]="clock(f.t)" /> }</div>
+              @if (framePreview()) { <img class="big" [src]="framePreview()" alt="" /> }
+              <div class="row">
+                <button type="button" class="sm" (click)="frameStep(-1)">−1 s</button><button type="button" class="sm" (click)="frameStep(-1 / 30)">◀ frame</button>
+                <span class="mute small">{{ clock(frameT()) }}</span>
+                <button type="button" class="sm" (click)="frameStep(1 / 30)">frame ▶</button><button type="button" class="sm" (click)="frameStep(1)">+1 s</button>
+              </div>
+              <button type="button" class="pri" (click)="useFrame()">Use this frame as background</button>
+            </div>
+          }
+          <div class="sec">Badges</div>
+          <div class="grid2">
+            <button type="button" (click)="addBadge('pill')">Pill label</button><button type="button" (click)="addBadge('number')">Big number</button>
+            <button type="button" (click)="addBadge('date')">Date badge</button><button type="button" (click)="addBadge('corner')">Corner label</button>
+            <button type="button" (click)="addBadge('sub')">Subscribe button</button><button type="button" (click)="addBadge('lyric')">Label box</button>
+            <button type="button" (click)="addBadge('banner')">Banner</button><button type="button" (click)="addBadge('burst')">Burst</button>
+          </div>
+          <div class="sec">Highlight brush</div>
+          <div class="grid2">
+            <button type="button" [class.on]="mode() === 'brush'" (click)="mode.set(mode() === 'brush' ? 'move' : 'brush')">🖌 Paint</button>
+            <button type="button" (click)="readyStroke('underline')">Underline</button>
+            <button type="button" (click)="readyStroke('circle')">Circle around</button>
+            <button type="button" (click)="readyStroke('arrow')">Scribble arrow</button>
+            <button type="button" (click)="readyStroke('banner')">Brush banner</button>
+          </div>
+          <div class="field"><label>Colour</label><input type="color" [value]="brush().color" (input)="brush.set({ ...brush(), color: $any($event.target).value })" aria-label="Brush colour" /></div>
+          <div class="field"><ve-slider label="Thickness" [value]="Math.round(brush().w * 1000)" [min]="2" [max]="200" [def]="30" (changed)="brush.set({ ...brush(), w: $event / 1000 })" /></div>
+          <div class="field"><ve-slider label="See-through" [value]="100 - brush().alpha" [min]="0" [max]="90" [def]="40" unit="%" (changed)="brush.set({ ...brush(), alpha: 100 - $event })" /></div>
+          <div class="field"><ve-slider label="Glow" [value]="brush().glow" [min]="0" [max]="100" [def]="0" (changed)="brush.set({ ...brush(), glow: $event })" /></div>
+          <label class="chk"><input type="checkbox" [checked]="brush().neon" (change)="brush.set({ ...brush(), neon: $any($event.target).checked })" /> Neon</label>
+          <label class="chk"><input type="checkbox" [checked]="brush().rough" (change)="brush.set({ ...brush(), rough: $any($event.target).checked })" /> Marker edge</label>
+          <div class="sec">Emoji</div>
+          <div class="emo">@for (e of emoji; track e) { <button type="button" (click)="addEmoji(e)">{{ e }}</button> }</div>
+          <div class="sec">Icons</div>
+          <div class="icg">@for (i of icons; track i.k) { <button type="button" (click)="addIcon(i.k)" [title]="i.l"><svg viewBox="0 0 24 24" width="22" height="22"><path [attr.d]="i.d" fill="currentColor" fill-rule="evenodd" /></svg></button> }</div>
+          <p class="mute small">YouTube, Instagram, Spotify and other logos: download the official file from their brand page once, then use "+ Picture file…". V Edit does not draw other companies' logos.</p>
+          <div class="sec">Shapes</div>
+          <div class="grid2">@for (s of ['rect', 'pill', 'circle', 'arrow', 'line', 'banner', 'star', 'burst']; track s) { <button type="button" (click)="addShape(s)">{{ s }}</button> }</div>
+          <div class="sec">Textures and looks</div>
+          <div class="grid2">@for (t of textures; track t.v) { <button type="button" (click)="addTexture(t.v)">{{ t.l }}</button> }</div>
+        }
+        @case ('templates') {
+          <div class="sec">Ready-made designs</div>
+          <div class="tpls">
+            @for (t of templates; track t.id) {
+              <button type="button" class="tpl" (click)="useTemplate(t.id)" [title]="'Use ' + t.name"><img [src]="tplPreviews()[t.id]" alt="" draggable="false" /><span>{{ t.name }}</span></button>
+            }
+          </div>
+          <div class="sec">My designs</div>
+          <button type="button" class="sm" (click)="saveMine()" [disabled]="!thumb()">+ Save this design</button>
+          <div class="tpls">
+            @for (t of myThumbs(); track t.id) { <button type="button" class="tpl" (click)="useMine(t.id)"><span>{{ t.fav ? '★ ' : '' }}{{ t.name }}</span></button> }
+          </div>
+          <p class="mute small">Designs use the project's name and its first picture; every layer can be changed.</p>
+        }
+      }
+    </div>
+  </aside>
+
+  <!-- middle: the picture -->
+  <section class="mid">
+    <div class="bar">
+      <div class="vers">
+        @for (t of thumbs(); track t.id; let i = $index) {
+          <button type="button" class="ver" [class.on]="i === cur()" (click)="cur.set(i); selId.set(null); fit()" (contextmenu)="$event.preventDefault(); removeVersion(i)" [title]="t.name + ' (right-click to delete)'">{{ t.name }}</button>
+        }
+        <button type="button" class="ver add" (click)="newVersion()" title="Another version (YouTube can test up to 3)">+ Version</button>
+      </div>
+      <span class="sp"></span>
+      @if (thumb()) {
+        <select (change)="setSize($any($event.target).value)" aria-label="Size">@for (s of sizes; track s.id) { <option [value]="s.id" [selected]="sizeId() === s.id">{{ s.l }}</option> }</select>
+      }
+      <button type="button" class="sm" (click)="zoom.set(Math.max(0.3, zoom() - 0.15)); fit()" title="Zoom out">−</button>
+      <button type="button" class="sm" (click)="zoom.set(1); fit()" title="Fit">Fit</button>
+      <button type="button" class="sm" (click)="zoom.set(Math.min(3, zoom() + 0.15)); fit()" title="Zoom in">+</button>
+      <button type="button" class="pri" [disabled]="!thumb() || saving()" (click)="exportFile('jpg')" title="JPG under YouTube's 2 MB limit">{{ saving() ? 'Saving…' : 'Save JPG' }}</button>
+      <button type="button" class="sm" [disabled]="!thumb() || saving()" (click)="exportFile('png')">PNG</button>
+      @if (thumbs().length > 1) { <button type="button" class="sm" [disabled]="saving()" (click)="exportFile('jpg', true)" title="Save every version (for YouTube Test & compare)">Save all {{ thumbs().length }}</button> }
+    </div>
+    <div class="stage" #stage (contextmenu)="canvasMenu($event)">
+      <canvas #cv [style.left.px]="view().x" [style.top.px]="view().y" [style.width.px]="view().w" [style.height.px]="view().h" [class.paint]="mode() !== 'move'" (pointerdown)="down($event)"></canvas>
+      @if (selBox(); as b) {
+        @if (mode() === 'move') {
+          <div class="selb" [style.left.px]="b.x" [style.top.px]="b.y" [style.width.px]="b.w" [style.height.px]="b.h" [style.transform]="'rotate(' + b.rot + 'deg)'">
+            @if (!sel()?.locked) {
+              <i class="hd" (pointerdown)="$event.stopPropagation(); down($event, 'size')" title="Drag to resize (Shift: stretch)"></i>
+              <i class="rt" (pointerdown)="$event.stopPropagation(); down($event, 'rot')" title="Drag to turn"></i>
+            }
+          </div>
+        }
+      }
+      @if (sharpBox(); as s) { <div class="sharpb" [class.round]="s.round" [style.left.px]="s.x" [style.top.px]="s.y" [style.width.px]="s.w" [style.height.px]="s.h"></div> }
+      @for (g of guides(); track $index) {
+        <i class="gl" [class.v]="g.a === 'x'" [class.h]="g.a === 'y'" [style.left.px]="g.a === 'x' ? view().x + g.v * view().w : view().x" [style.top.px]="g.a === 'y' ? view().y + g.v * view().h : view().y" [style.width.px]="g.a === 'y' ? view().w : null" [style.height.px]="g.a === 'x' ? view().h : null"></i>
+      }
+      @if (thumb() && sizeId() !== 'shorts' && sizeId() !== 'status') {
+        <div class="dur" [style.left.px]="view().x + view().w * 0.88" [style.top.px]="view().y + view().h * 0.9" title="YouTube puts the video length here">4:05</div>
+      }
+      @if (modeTip()) { <div class="tip">{{ modeTip() }} <button type="button" class="sm" (click)="mode.set('move')">Done</button></div> }
+      @if (!thumb()) {
+        <div class="empty"><p>Make a thumbnail for this song.</p><button type="button" class="pri" (click)="newVersion()">Start empty</button> <button type="button" (click)="tab.set('templates')">Pick a design</button></div>
+      }
+    </div>
+  </section>
+
+  <!-- right: the selected layer -->
+  <aside class="right">
+    @if (sel(); as l) {
+      <div class="head"><b>{{ l.name }}</b><span class="mute small">{{ kindName(l.kind) }}</span></div>
+      <div class="scroll">
+        @switch (l.kind) {
+          @case ('text') {
+            <textarea rows="2" [value]="l.text!.text" (input)="sub('text', { text: $any($event.target).value }, 'tx'); patch({ name: ($any($event.target).value || 'Text').split('\n')[0].slice(0, 24) }, 'txn')" aria-label="Text"></textarea>
+            <ve-font-picker [value]="l.text!.font" label="Font" (changed)="sub('text', { font: $event })" />
+            <div class="field"><ve-slider label="Size" [value]="Math.round(l.text!.size * 1000)" [min]="10" [max]="500" [def]="140" (changed)="sub('text', { size: $event / 1000 }, 'ts')" /></div>
+            <div class="row">
+              <button type="button" class="sm" [class.on]="l.text!.bold" (click)="sub('text', { bold: !l.text!.bold })"><b>B</b></button>
+              <button type="button" class="sm" [class.on]="l.text!.italic" (click)="sub('text', { italic: !l.text!.italic })"><i>I</i></button>
+              <button type="button" class="sm" [class.on]="l.text!.hollow" (click)="sub('text', { hollow: !l.text!.hollow })" title="Letters with only an outline">Hollow</button>
+              <div class="seg">@for (a of ['left', 'center', 'right']; track a) { <button type="button" [class.on]="l.text!.align === a" (click)="sub('text', { align: $any(a) })">{{ a === 'left' ? '⯇' : a === 'right' ? '⯈' : '≡' }}</button> }</div>
+            </div>
+            <div class="field"><label>Colour</label><div class="row"><input type="color" [value]="l.text!.color" (input)="sub('text', { color: $any($event.target).value }, 'tc')" aria-label="Text colour" />
+              <label class="chk"><input type="checkbox" [checked]="!!l.text!.gradient" (change)="sub('text', { gradient: $any($event.target).checked ? [l.text!.color, '#ffb347'] : null })" /> 2 colours</label>
+              @if (l.text!.gradient; as gr) { <input type="color" [value]="gr[1]" (input)="sub('text', { gradient: [gr[0], $any($event.target).value] }, 'tg')" aria-label="Second colour" /> }</div></div>
+            <div class="field"><label title="A colour for each letter, repeating. Example: #ff6d00 #ffe600 #e91e63">Each letter</label>
+              <input [value]="colorsText(l)" (change)="setColors($any($event.target).value)" placeholder="#ff6d00 #ffe600 #e91e63" aria-label="Colour for each letter" /></div>
+            <div class="field"><ve-slider label="Letter space" [value]="Math.round(l.text!.spacing * 100)" [min]="-10" [max]="80" [def]="0" (changed)="sub('text', { spacing: $event / 100 }, 'tsp')" /></div>
+            <div class="field"><ve-slider label="Line space" [value]="Math.round(l.text!.lineHeight * 100)" [min]="60" [max]="200" [def]="105" unit="%" (changed)="sub('text', { lineHeight: $event / 100 }, 'tlh')" /></div>
+            <div class="field"><label>Behind</label><div class="seg">
+              @for (d of [['none', 'Nothing'], ['box', 'Box'], ['pill', 'Pill'], ['lines', 'Side lines']]; track d[0]) { <button type="button" [class.on]="(l.text!.decor ?? 'none') === d[0]" (click)="sub('text', { decor: $any(d[0]) })">{{ d[1] }}</button> }</div></div>
+            @if ((l.text!.decor ?? 'none') !== 'none') { <div class="field"><label>Its colour</label><input type="color" [value]="(l.text!.decorColor ?? '#e53935').slice(0, 7)" (input)="sub('text', { decorColor: $any($event.target).value }, 'tdc')" aria-label="Box colour" /></div> }
+          }
+          @case ('image') {
+            @let im = l.image!;
+            <div class="sec">Look</div>
+            <div class="seg">
+              <button type="button" [class.on]="(im.look ?? 'none') === 'none'" (click)="sub('image', { look: 'none' })">Colour</button>
+              <button type="button" [class.on]="im.look === 'bw'" (click)="sub('image', { look: 'bw' })">Black & white</button>
+              <button type="button" [class.on]="im.look === 'duo'" (click)="sub('image', { look: 'duo' })">Two-colour</button></div>
+            @if (im.look === 'duo') { <div class="row"><input type="color" [value]="(im.duo ?? ['#2b1055', '#ffcc33'])[0]" (input)="sub('image', { duo: [$any($event.target).value, (im.duo ?? ['#2b1055', '#ffcc33'])[1]] }, 'duo')" aria-label="Dark colour" /><input type="color" [value]="(im.duo ?? ['#2b1055', '#ffcc33'])[1]" (input)="sub('image', { duo: [(im.duo ?? ['#2b1055', '#ffcc33'])[0], $any($event.target).value] }, 'duo')" aria-label="Light colour" /></div> }
+            <div class="field"><ve-slider label="Brightness" [value]="Math.round((im.grade?.brightness ?? 0) * 100)" [min]="-60" [max]="60" [def]="0" (changed)="grade('brightness', $event / 100)" /></div>
+            <div class="field"><ve-slider label="Contrast" [value]="Math.round((im.grade?.contrast ?? 1) * 100)" [min]="50" [max]="200" [def]="100" unit="%" (changed)="grade('contrast', $event / 100)" /></div>
+            <div class="field"><ve-slider label="Colour" [value]="Math.round((im.grade?.saturation ?? 1) * 100)" [min]="0" [max]="250" [def]="100" unit="%" (changed)="grade('saturation', $event / 100)" /></div>
+            <div class="field"><ve-slider label="Darken" [value]="im.darken ?? 0" [min]="0" [max]="90" [def]="0" (changed)="sub('image', { darken: $event }, 'dk')" /></div>
+            <div class="field"><ve-slider label="Dark edges" [value]="im.vignette ?? 0" [min]="0" [max]="100" [def]="0" (changed)="sub('image', { vignette: $event }, 'vg')" /></div>
+            <div class="field"><ve-slider label="Blur all" [value]="im.blur ?? 0" [min]="0" [max]="100" [def]="0" (changed)="sub('image', { blur: $event }, 'bl')" /></div>
+            <div class="sec">Blur part of it</div>
+            <label class="chk"><input type="checkbox" [checked]="!!im.sharp?.on" (change)="sharpOn($any($event.target).checked)" /> Keep one area sharp, blur the rest</label>
+            @if (im.sharp?.on) {
+              <div class="seg"><button type="button" [class.on]="im.sharp!.shape !== 'rect'" (click)="sharp({ shape: 'ellipse' })">Oval</button><button type="button" [class.on]="im.sharp!.shape === 'rect'" (click)="sharp({ shape: 'rect' })">Rectangle</button></div>
+              <div class="field"><ve-slider label="Left / right" [value]="Math.round(im.sharp!.x * 100)" [min]="0" [max]="100" [def]="50" unit="%" (changed)="sharp({ x: $event / 100 }, 'shx')" /></div>
+              <div class="field"><ve-slider label="Up / down" [value]="Math.round(im.sharp!.y * 100)" [min]="0" [max]="100" [def]="45" unit="%" (changed)="sharp({ y: $event / 100 }, 'shy')" /></div>
+              <div class="field"><ve-slider label="Width" [value]="Math.round(im.sharp!.w * 100)" [min]="5" [max]="150" [def]="45" unit="%" (changed)="sharp({ w: $event / 100 }, 'shw')" /></div>
+              <div class="field"><ve-slider label="Height" [value]="Math.round(im.sharp!.h * 100)" [min]="5" [max]="150" [def]="60" unit="%" (changed)="sharp({ h: $event / 100 }, 'shh')" /></div>
+              <div class="field"><ve-slider label="Soft edge" [value]="im.sharp!.feather" [min]="0" [max]="100" [def]="40" (changed)="sharp({ feather: $event }, 'shf')" /></div>
+              <div class="field"><ve-slider label="Blur" [value]="im.sharp!.blur" [min]="5" [max]="100" [def]="50" (changed)="sharp({ blur: $event }, 'shb')" /></div>
+            }
+            <div class="row">
+              <button type="button" class="sm" [class.on]="mode() === 'blurpaint'" (click)="mode.set(mode() === 'blurpaint' ? 'move' : 'blurpaint')">🖌 Blur brush</button>
+              <button type="button" class="sm" [class.on]="mode() === 'blurerase'" (click)="mode.set(mode() === 'blurerase' ? 'move' : 'blurerase')">Eraser</button>
+              @if (im.blurPaint?.strokes?.length) { <button type="button" class="sm ghost" (click)="sub('image', { blurPaint: null })">Clear</button> }
+            </div>
+            @if (im.blurPaint) { <div class="field"><ve-slider label="Brush blur" [value]="im.blurPaint.blur" [min]="5" [max]="100" [def]="50" (changed)="sub('image', { blurPaint: { strokes: im.blurPaint.strokes, blur: $event } }, 'bpb')" /></div> }
+            <div class="field"><ve-slider label="Brush size" [value]="Math.round(brush().r * 1000)" [min]="5" [max]="200" [def]="30" (changed)="brush.set({ ...brush(), r: $event / 1000 })" /></div>
+            <div class="sec">Cut out a person</div>
+            <div class="row">
+              <button type="button" class="sm" [class.on]="mode() === 'lasso'" (click)="mode.set(mode() === 'lasso' ? 'move' : 'lasso')">✏ Draw around</button>
+              <button type="button" class="sm" [class.on]="mode() === 'cutpaint'" (click)="mode.set(mode() === 'cutpaint' ? 'move' : 'cutpaint')">Brush +</button>
+              <button type="button" class="sm" [class.on]="mode() === 'cuterase'" (click)="mode.set(mode() === 'cuterase' ? 'move' : 'cuterase')">Eraser −</button>
+              @if (im.cut?.pts?.length || im.cut?.strokes?.length) { <button type="button" class="sm ghost" (click)="cutClear()">Start again</button> }
+            </div>
+            @if (im.cut) {
+              <label class="chk"><input type="checkbox" [checked]="im.cut.on" (change)="sub('image', { cut: { pts: im.cut.pts, strokes: im.cut.strokes, feather: im.cut.feather, on: $any($event.target).checked } })" /> Cut out on</label>
+              <div class="field"><ve-slider label="Soft edge" [value]="im.cut.feather" [min]="0" [max]="100" [def]="10" (changed)="sub('image', { cut: { pts: im.cut.pts, strokes: im.cut.strokes, on: im.cut.on, feather: $event } }, 'cf')" /></div>
+            }
+            <label class="chk"><input type="checkbox" [checked]="!!im.sticker" (change)="sub('image', { sticker: $any($event.target).checked ? { w: 0.012, color: '#ffffff' } : null })" /> Sticker border</label>
+            @if (im.sticker; as st) {
+              <div class="row"><input type="color" [value]="st.color" (input)="sub('image', { sticker: { w: st.w, color: $any($event.target).value } }, 'stc')" aria-label="Border colour" />
+                <ve-slider label="" [value]="Math.round(st.w * 1000)" [min]="2" [max]="60" [def]="12" (changed)="sub('image', { sticker: { color: st.color, w: $event / 1000 } }, 'stw')" /></div>
+            }
+            <label class="chk"><input type="checkbox" [checked]="!!im.key" (change)="sub('image', { key: $any($event.target).checked ? { color: '#00ff00', sim: 30 } : null })" /> Green screen</label>
+            @if (im.key; as k) { <div class="row"><input type="color" [value]="k.color" (input)="sub('image', { key: { sim: k.sim, color: $any($event.target).value } }, 'kc')" aria-label="Key colour" /><ve-slider label="" [value]="k.sim" [min]="5" [max]="80" [def]="30" (changed)="sub('image', { key: { color: k.color, sim: $event } }, 'ks')" /></div> }
+            <div class="sec">Crop</div>
+            @for (side of ['l', 't', 'r', 'b']; track side) {
+              <div class="field"><ve-slider [label]="side === 'l' ? 'Left' : side === 't' ? 'Top' : side === 'r' ? 'Right' : 'Bottom'" [value]="Math.round(($any(im.crop ?? { l: 0, t: 0, r: 0, b: 0 })[side]) * 100)" [min]="0" [max]="45" [def]="0" unit="%" (changed)="cropSide(side, $event)" /></div>
+            }
+          }
+          @case ('shape') {
+            @let s = l.shape!;
+            <div class="field"><label>Fill</label><div class="row"><input type="checkbox" [checked]="!!s.fill" (change)="sub('shape', { fill: $any($event.target).checked ? '#ffd54a' : null })" aria-label="Fill on" />
+              @if (s.fill) { <input type="color" [value]="s.fill.startsWith('#') ? s.fill.slice(0, 7) : '#000000'" (input)="sub('shape', { fill: $any($event.target).value }, 'sf')" aria-label="Fill colour" /> }</div></div>
+            <div class="field"><label>Border</label><div class="row"><input type="checkbox" [checked]="!!s.stroke" (change)="sub('shape', { stroke: $any($event.target).checked ? '#ffffff' : null })" aria-label="Border on" />
+              @if (s.stroke) { <input type="color" [value]="s.stroke" (input)="sub('shape', { stroke: $any($event.target).value }, 'ss')" aria-label="Border colour" /> }</div></div>
+            <div class="field"><ve-slider label="Round corners" [value]="Math.round(s.radius * 100)" [min]="0" [max]="50" [def]="20" (changed)="sub('shape', { radius: $event / 100 }, 'sr')" /></div>
+            <div class="field"><label>Text</label><input [value]="s.text ?? ''" (input)="sub('shape', { text: $any($event.target).value }, 'stx')" aria-label="Badge text" /></div>
+            <div class="field"><label>2nd line</label><input [value]="s.text2 ?? ''" (input)="sub('shape', { text2: $any($event.target).value || undefined }, 'stx2')" aria-label="Second line" /></div>
+            <div class="field"><label>Text colour</label><input type="color" [value]="s.textColor ?? '#111111'" (input)="sub('shape', { textColor: $any($event.target).value }, 'stc')" aria-label="Text colour" /></div>
+          }
+          @case ('icon') {
+            <div class="field"><label>Colour</label><input type="color" [value]="l.icon!.color" (input)="sub('icon', { color: $any($event.target).value }, 'ic')" aria-label="Icon colour" /></div>
+          }
+          @case ('stroke') {
+            @let s = l.stroke!;
+            <div class="field"><label>Colour</label><input type="color" [value]="s.color" (input)="sub('stroke', { color: $any($event.target).value }, 'kc')" aria-label="Brush colour" /></div>
+            <div class="field"><ve-slider label="Thickness" [value]="Math.round(s.w * 1000)" [min]="2" [max]="250" [def]="30" (changed)="sub('stroke', { w: $event / 1000 }, 'kw')" /></div>
+            <div class="field"><ve-slider label="See-through" [value]="100 - s.alpha" [min]="0" [max]="90" [def]="40" unit="%" (changed)="sub('stroke', { alpha: 100 - $event }, 'ka')" /></div>
+            <div class="field"><ve-slider label="Glow" [value]="s.glow" [min]="0" [max]="100" [def]="0" (changed)="sub('stroke', { glow: $event }, 'kg')" /></div>
+            <label class="chk"><input type="checkbox" [checked]="s.neon" (change)="sub('stroke', { neon: $any($event.target).checked })" /> Neon</label>
+            <label class="chk"><input type="checkbox" [checked]="s.rough" (change)="sub('stroke', { rough: $any($event.target).checked })" /> Marker edge</label>
+          }
+          @case ('texture') {
+            @let tx = l.texture!;
+            <div class="field"><label>Colour</label><input type="color" [value]="tx.color" (input)="sub('texture', { color: $any($event.target).value }, 'xc')" aria-label="Texture colour" /></div>
+            <div class="field"><ve-slider label="Scale" [value]="Math.round(tx.scale * 100)" [min]="20" [max]="300" [def]="100" unit="%" (changed)="sub('texture', { scale: $event / 100 }, 'xs')" /></div>
+            <button type="button" class="sm" (click)="sub('texture', { seed: Math.floor(Math.random() * 1e6) })">↻ Another pattern</button>
+          }
+        }
+        <div class="sec">Place</div>
+        <div class="seg al">
+          <button type="button" (click)="align('l')" title="Left">⇤</button><button type="button" (click)="align('c')" title="Centre">↔</button><button type="button" (click)="align('r')" title="Right">⇥</button>
+          <button type="button" (click)="align('t')" title="Top">⤒</button><button type="button" (click)="align('m')" title="Middle">↕</button><button type="button" (click)="align('b')" title="Bottom">⤓</button></div>
+        @if (l.kind !== 'text') {
+          <div class="field"><ve-slider label="Width" [value]="Math.round(l.w * 100)" [min]="1" [max]="200" [def]="40" unit="%" (changed)="patch({ w: $event / 100 }, 'pw')" /></div>
+          <div class="field"><ve-slider label="Height" [value]="Math.round(l.h * 100)" [min]="1" [max]="200" [def]="20" unit="%" (changed)="patch({ h: $event / 100 }, 'ph')" /></div>
+        }
+        <div class="field"><ve-slider label="Turn" [value]="l.rot" [min]="-180" [max]="180" [def]="0" unit="°" (changed)="patch({ rot: $event }, 'pr')" /></div>
+        <div class="row"><label class="chk"><input type="checkbox" [checked]="!!l.flipH" (change)="patch({ flipH: $any($event.target).checked })" /> Flip ↔</label><label class="chk"><input type="checkbox" [checked]="!!l.flipV" (change)="patch({ flipV: $any($event.target).checked })" /> Flip ↕</label></div>
+        <div class="field"><ve-slider label="Opacity" [value]="l.opacity" [min]="0" [max]="100" [def]="100" unit="%" (changed)="patch({ opacity: $event }, 'po')" /></div>
+        <div class="field"><label>Blend</label><select (change)="patch({ blend: $any($event.target).value })" aria-label="Blend mode">@for (b of blends; track b) { <option [value]="b" [selected]="l.blend === b">{{ b }}</option> }</select></div>
+        <label class="chk" title="This layer shows only inside the layer below it (a picture inside text, double exposure)"><input type="checkbox" [checked]="!!l.clip" (change)="patch({ clip: $any($event.target).checked })" /> Clip to the layer below</label>
+        <div class="sec">Layer effects</div>
+        <label class="chk"><input type="checkbox" [checked]="!!l.fx?.outline" (change)="fx({ outline: $any($event.target).checked ? { w: 0.006, color: '#000000' } : null })" /> Outline</label>
+        @if (l.fx?.outline; as o) { <div class="row"><input type="color" [value]="o.color" (input)="fx({ outline: { w: o.w, color: $any($event.target).value } }, 'fo')" aria-label="Outline colour" /><ve-slider label="" [value]="Math.round(o.w * 1000)" [min]="1" [max]="40" [def]="6" (changed)="fx({ outline: { color: o.color, w: $event / 1000 } }, 'fow')" /></div> }
+        <label class="chk"><input type="checkbox" [checked]="!!l.fx?.shadow" (change)="fx({ shadow: $any($event.target).checked ? { blur: 0.02, x: 0, y: 0.006, color: 'rgba(0,0,0,.6)' } : null })" /> Shadow</label>
+        @if (l.fx?.shadow; as s) { <div class="field"><ve-slider label="Softness" [value]="Math.round(s.blur * 1000)" [min]="0" [max]="100" [def]="20" (changed)="fx({ shadow: { x: s.x, y: s.y, color: s.color, blur: $event / 1000 } }, 'fs')" /></div>
+          <div class="field"><ve-slider label="Distance" [value]="Math.round(s.y * 1000)" [min]="-40" [max]="40" [def]="6" (changed)="fx({ shadow: { x: s.x, blur: s.blur, color: s.color, y: $event / 1000 } }, 'fsy')" /></div> }
+        <label class="chk"><input type="checkbox" [checked]="!!l.fx?.glow" (change)="fx({ glow: $any($event.target).checked ? { blur: 0.03, color: '#ffd54a' } : null })" /> Glow</label>
+        @if (l.fx?.glow; as g) { <div class="row"><input type="color" [value]="g.color" (input)="fx({ glow: { blur: g.blur, color: $any($event.target).value } }, 'fg')" aria-label="Glow colour" /><ve-slider label="" [value]="Math.round(g.blur * 1000)" [min]="2" [max]="120" [def]="30" (changed)="fx({ glow: { color: g.color, blur: $event / 1000 } }, 'fgb')" /></div> }
+        <div class="row end">
+          <button type="button" class="sm" (click)="duplicate(l.id)">Duplicate</button>
+          <button type="button" class="sm" (click)="patch({ locked: !l.locked })">{{ l.locked ? 'Unlock' : 'Lock' }}</button>
+          <button type="button" class="sm danger" (click)="remove(l.id)">Delete</button>
+        </div>
+      </div>
+    } @else {
+      <div class="head"><b>Thumbnail</b></div>
+      <div class="scroll"><p class="mute small">Click a layer on the picture or in the list to change it. Drag to move, the corner to resize, the top dot to turn. Alt turns snapping off. Ctrl+D duplicates, Delete removes, arrows nudge.</p>
+        <p class="mute small">The box in the bottom-right corner shows where YouTube puts the video length.</p></div>
+    }
+  </aside>
+</div>

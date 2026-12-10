@@ -30,6 +30,12 @@ export class Store {
   readonly focusArea = signal<'timeline' | 'player'>('player');
   /** asks the timeline to zoom (fit / sel) from a shortcut */
   readonly tlCmd = signal<{ k: 'fit' | 'sel'; n: number } | null>(null);
+  /** Colour page "Before": show clips without their grade while held */
+  readonly noGrade = signal(false);
+  /** picking the spot of a zoom-through / match cut on the player */
+  readonly spotPick = signal<{ clipId: string; field: 'a' | 'a2' | 'b' } | null>(null);
+  /** rows a page shows (view only, not saved): null = all */
+  readonly pageRows = signal<'lyrics' | 'audio' | null>(null);
   /** Lyric track whose look the right panel edits. */
   readonly curTrack = signal('L1');
   /** Part of an audio clip picked on its waveform (timeline seconds). */
@@ -305,7 +311,11 @@ export class Store {
   }
   async autosaveNow() {
     if (this.autosaveTimer) { clearTimeout(this.autosaveTimer); this.autosaveTimer = null; }
-    try { await Api.autosaveWrite(this.serialize(this.path())); } catch { /* autosave must never interrupt editing */ }
+    try {
+      const p = this.path(), json = this.serialize(p);
+      await Api.autosaveWrite(json);
+      if (p && itemsIn(this.doc())) await Api.projectAutosave(p, json);
+    } catch { /* autosave must never interrupt editing */ }
   }
 
   /* ---------------------------------- media ---------------------------------- */
@@ -878,7 +888,15 @@ export class Store {
   /* ------------------------------- timeline rows: hide, views, order ------------------------------- */
   /** every row id in screen order: shorts, text, lyric tracks, effects, video and audio tracks */
   rowIds(): string[] { const d = this.doc(); return ['shorts', 'text', ...d.lyricTracks.map((t) => t.id), 'fx', ...d.tracks.map((t) => t.id)]; }
-  isHidden(id: string) { return (this.doc().hidden ?? []).includes(id); }
+  isHidden(id: string) {
+    const pr = this.pageRows();
+    if (pr) {
+      const d = this.doc(), tr = d.tracks.find((t) => t.id === id), lyr = d.lyricTracks.some((t) => t.id === id);
+      if (pr === 'lyrics' && !(lyr || tr?.kind === 'audio' || id === 'text')) return true;
+      if (pr === 'audio' && !(tr?.kind === 'audio' || lyr)) return true;
+    }
+    return (this.doc().hidden ?? []).includes(id);
+  }
   toggleHidden(id: string) {
     this.update((d) => { const h = new Set(d.hidden ?? []); h.has(id) ? h.delete(id) : h.add(id); d.hidden = [...h]; }, 'view');
   }
@@ -1413,6 +1431,12 @@ export class Store {
       p = await Api.pickProjectSave(this.doc().name || 'project');
       if (!p) return false;
     }
+    // never put an empty project over a file that has work in it
+    if (!itemsIn(this.doc())) {
+      const had = await Api.projectItems(p).catch(() => 0);
+      if (had > 0 && !(await this.dialogs.confirm('Save an empty project over your work?',
+        `"${p.split(/[\\/]/).pop()}" has ${had} clips, lyric lines or texts. This project is empty, so saving here would replace that work. (The old version is still kept under ⋯ › Older versions.)`, 'Save anyway'))) return false;
+    }
     try {
       await Api.saveProject(p, this.serialize(p));
       this.path.set(p);
@@ -1429,6 +1453,28 @@ export class Store {
     try { await this.load(await Api.loadProject(p), p); } catch (e) { this.notify('Could not open the project: ' + (e instanceof Error ? e.message : e), 'error'); }
   }
   joinPath = join;
+  /** Older versions of the open project: pick one to open as an unsaved copy. */
+  async olderVersions(): Promise<{ file: string; at: number; autosave: boolean; items: number }[]> {
+    const p = this.path();
+    if (!p) { this.notify('Save the project once; after that V Edit keeps its last 20 versions.'); return []; }
+    const v = await Api.projectVersions(p);
+    if (!v.length) this.notify('No older versions yet. One is kept every time you save.');
+    return v;
+  }
+  async openVersion(file: string, label: string) {
+    if (this.dirty() && !(await this.dialogs.confirm('Open an older version?', 'Your changes since the last save stay in the current file only if you save first.', 'Open it', false))) return;
+    try {
+      const keep = this.path();
+      await this.load(await Api.loadProject(file), keep ?? '');
+      this.dirty.set(true);
+      this.notify(`Opened the version from ${label}. Save to make it the current one (the version you replace is kept too).`);
+    } catch (e) { this.notify('Could not open that version: ' + (e instanceof Error ? e.message : e), 'error'); }
+  }
+}
+
+/** clips + lyric lines with text + texts */
+export function itemsIn(d: Project): number {
+  return d.clips.length + d.lyrics.filter((l) => l.text.trim()).length + d.titles.length;
 }
 
 /** What is locked in a project, and what is on it, as text (to notice any change). */

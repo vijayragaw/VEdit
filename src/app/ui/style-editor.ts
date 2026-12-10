@@ -29,13 +29,14 @@ export const EXIT_ANIMS: { v: ExitAnim; l: string; d: string }[] = [
 ];
 
 import { TplShelf } from './templates-ui';
+import { TextFxEditor } from './text-fx-editor';
 const LS = 'vedit.stylePresets';
 const readPresets = (): { name: string; style: LyricStyle }[] => { try { return JSON.parse(Api.getLS(LS) || '[]'); } catch { return []; } };
 
 /** Style controls shared by lyrics and titles. `part` picks the text or the animation controls. */
 @Component({
   selector: 've-style-editor',
-  imports: [Slider, FontPicker, TplShelf],
+  imports: [Slider, FontPicker, TplShelf, TextFxEditor],
   template: `
   @if (part() === 'text') {
     <ve-tpl-shelf [kinds]="['text']" hint="Select a text or lyric line and Save text look: font, colours, outline, shadow and animation, for every project." />
@@ -116,6 +117,7 @@ const readPresets = (): { name: string; style: LyricStyle }[] => { try { return 
     <p class="desc">{{ exitDesc() }}</p>
     <div class="field"><ve-slider label="Exit time" [value]="s().exitDur" [min]="0.1" [max]="2" [step]="0.1" [def]="0.3" [decimals]="1" unit=" s" (changed)="set({exitDur: $event})" /></div>
     <p class="mute small">The exit plays just before the end time{{ kind() === 'lyrics' ? ', or before the next line starts' : '' }}.</p>
+    <ve-text-fx [s]="s()" (patch)="set($event)" />
     @if (kind() === 'lyrics') {
       <div class="sec">Karaoke</div>
       <div class="field"><label>Sung word</label>

@@ -1,4 +1,6 @@
 import { TplShelf } from '../ui/templates-ui';
+import { SpotEditor } from '../ui/spot-editor';
+import { isSpot } from '../core/spot';
 import { Dialogs } from '../ui/dialog';
 import { fxDef } from '../core/effects';
 import { BLENDS, Blend, Chroma, Crop, MASK_SHAPES, Mask, defaultChroma, defaultMask } from '../core/cutout';
@@ -24,7 +26,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
 /** Right-hand panel: shows the settings of whatever is selected (clip, title, lyrics) in tabs. */
 @Component({
   selector: 've-inspector',
-  imports: [Slider, Icon, StyleEditor, MotionEditor, TplShelf],
+  imports: [Slider, Icon, StyleEditor, MotionEditor, TplShelf, SpotEditor],
   template: `
   <div class="head">
     <ve-icon [name]="headIcon()" [size]="15" />
@@ -166,6 +168,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
                 @for (t of trans; track t.id) { @if (t.group === g) { <option [value]="t.id" [selected]="tid(c.transitionIn?.kind) === t.id">{{ t.name }}</option> } }
               </optgroup> }</select></div>
           @if (c.transitionIn) { <div class="field"><ve-slider label="Length" [value]="c.transitionIn.duration" [min]="0.1" [max]="3" [step]="0.1" [decimals]="1" unit=" s" (changed)="setTransLen('transitionIn', $event)" /></div> }
+          @if (isSpot(c.transitionIn?.kind)) { <ve-spot-editor [clip]="c" /> }
           <div class="sec">Transition out</div>
           <div class="field"><label>Out</label>
             <select (change)="setTrans('transitionOut', $any($event.target).value)" aria-label="Transition out">
@@ -508,6 +511,7 @@ export class Inspector {
     { v: 'contain', l: 'Whole', t: 'Show the whole picture with black bars' },
     { v: 'blur', l: 'Blurred sides', t: 'Show the whole picture over a blurred copy' },
   ];
+  isSpot = isSpot;
   boxShapes = [
     { v: 0, l: 'Own', t: "The picture's own shape" }, { v: 16 / 9, l: '16:9', t: 'Wide box' }, { v: 9 / 16, l: '9:16', t: 'Tall box' },
     { v: 1, l: '1:1', t: 'Square box' }, { v: 4 / 5, l: '4:5', t: 'Portrait box' },

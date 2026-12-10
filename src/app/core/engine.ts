@@ -5,6 +5,7 @@
 import { Injectable, effect, inject, untracked } from '@angular/core';
 import { Api } from './tauri';
 import { Settings } from './settings';
+import { drawSpot, isSpot } from './spot';
 import { Store } from './store';
 import { Clip, MediaItem, lineMotion, lineStyle, defaultEffect, ratioOf } from './models';
 import { cardDim, cardItems, clamp, drawBranding, drawLyricAt, ease, ensureStyles, getImage, layoutLyric, Layout, visBox } from './overlay';
@@ -363,7 +364,9 @@ export class Engine {
           if (ma) this.drawClip(ca, a, ma, t, W, H, true); 
           this.drawClip(cb, c, m, t, W, H, true);
           ctx.save();
-          def.draw(ctx, ca.canvas, cb.canvas, clamp((t - c.start) / len), W, H);
+          const pp = clamp((t - c.start) / len);
+          if (isSpot(def.id) && c.transitionIn?.spot) drawSpot(ctx, def.id, c.transitionIn.spot, ca.canvas, cb.canvas, pp, W, H);
+          else def.draw(ctx, ca.canvas, cb.canvas, pp, W, H);
           ctx.restore();
           continue;
         }
@@ -404,7 +407,7 @@ export class Engine {
     const pre = prepPicture(c.id, c, src, sw, sh);
     if (pre) { src = pre.src; sw = pre.w; sh = pre.h; }
     const local = t - c.start;
-    const ef = c.effect.off ? defaultEffect() : c.effect; // grade switched off: plain picture
+    const ef = c.effect.off || this.store.noGrade() ? defaultEffect() : c.effect; // grade off (or held Before on the Colour page): plain picture
     const f: string[] = [];
     if (ef.brightness) f.push(`brightness(${1 + ef.brightness})`);
     if (ef.contrast !== 1) f.push(`contrast(${ef.contrast})`);
@@ -553,7 +556,7 @@ export class Engine {
         for (const it of cardItems(card, cs, ce)) {
           if (t < it.a) continue;
           const L = this.layout(ctx, it.ly, it.st, W, H);
-          drawLyricAt(ctx, L, it.ly, it.st, t, it.a, it.b);
+          drawLyricAt(ctx, L, it.ly, it.st, t, it.a, it.b, { W, H });
           this.hits.push({ type: 'card', id: key + (it.ly.id === 'card-t' ? ':t' : ':s'), ...visBox(L) });
         }
       }

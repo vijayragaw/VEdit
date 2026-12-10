@@ -1,4 +1,4 @@
-:host{display:grid;grid-template-rows:46px auto minmax(0,1fr) 26px;height:100vh;min-width:1100px}
+:host{display:grid;grid-template-rows:46px auto minmax(0,1fr) 30px;height:100vh;min-width:1100px}
 .top{display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--bg1);border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:8px;margin-right:8px;font-size:14px;letter-spacing:.01em}
 .logo{display:block;border-radius:7px;box-shadow:0 0 0 1px rgba(255,255,255,.08)}
@@ -32,6 +32,23 @@
 .split::after{content:"";position:absolute;left:50%;top:1px;width:46px;height:3px;margin-left:-23px;border-radius:2px;background:var(--line2)}
 .split:hover::after{background:var(--ac)}
 .tl{grid-column:1/-1;min-height:0;overflow:hidden}
+.work.full{display:block;overflow:hidden}
+.work[data-page=media]{grid-template-columns:66px minmax(420px,46%) minmax(0,1fr) 300px}
+.work[data-page=lyrics]{grid-template-columns:66px minmax(420px,36%) minmax(0,1fr) 340px}
+.work[data-page=colour]{grid-template-columns:66px 300px minmax(0,1fr) 340px}
+.work[data-page=audio]{grid-template-columns:66px 380px minmax(0,1fr) 320px}
+.work[data-page=audio] .rail,.work[data-page=colour] .rail{opacity:.85}
+.center{position:relative}
+.before{position:absolute;right:14px;top:52px;z-index:3;background:rgba(0,0,0,.7);color:#fff;border-color:rgba(255,255,255,.25)}
+.before:active{background:var(--ac);color:var(--on-ac)}
+.exppage{display:grid;grid-template-columns:minmax(0,1fr) 520px;height:100%}
+.ep-l{min-width:0;min-height:0;border-right:1px solid var(--line)}
+.ep-r{overflow:auto;padding:16px 18px;background:var(--bg1)}.ep-r h2{margin:0 0 10px;font-size:16px}
+.pages{display:flex;gap:2px;height:100%}
+.pages button{display:inline-flex;gap:5px;align-items:center;border:0;border-radius:0;background:transparent;color:var(--mute);font-size:11px;padding:0 12px;border-top:2px solid transparent}
+.pages button:hover{color:var(--ink)}
+.pages button.on{color:var(--ac2);border-top-color:var(--ac);background:var(--bg2)}
+.simple{font-size:11px}
 .status{display:flex;gap:14px;align-items:center;padding:0 12px;background:var(--bg1);border-top:1px solid var(--line);font-size:11px;color:var(--ink2)}
 .keys{color:var(--mute);background:transparent;border:0;padding:0 4px;font-size:11px}.keys kbd{margin-left:6px}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:45}

@@ -7,6 +7,7 @@ import { Icon } from '../ui/icons';
 import { Settings } from '../core/settings';
 import { MenuItem, Menus } from '../ui/menu';
 import { Templates, kindName } from '../core/templates';
+import { defaultSpot } from '../core/spot';
 
 const clock = (t: number) => `${Math.floor(t / 60).toString().padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`;
 
@@ -54,6 +55,12 @@ type Drag =
   </div>
   <div class="stage" #stage>
     <canvas #cv [class.grab]="hover() && !store.fullView()" [class.dragging]="drag() != null" (pointerdown)="down($event)" (pointermove)="mv($event)" (pointerup)="up()" (pointercancel)="up()" (contextmenu)="ctx($event)"></canvas>
+    @if (store.spotPick() && frame(); as f) {
+      <div class="gd pickmode" [style.left.px]="f.x" [style.top.px]="f.y" [style.width.px]="f.w" [style.height.px]="f.h">
+        @if (spotMark(); as m) { <i class="spm" [style.left.%]="m.x" [style.top.%]="m.y" [style.width.px]="m.r * f.w * 2" [style.height.px]="m.r * f.w * 2"></i> }
+        <span class="pickhint">Click the spot</span>
+      </div>
+    }
     @if (!store.fullView() && frame(); as f) {
       <div class="gd" [style.left.px]="f.x" [style.top.px]="f.y" [style.width.px]="f.w" [style.height.px]="f.h">
         @if (settings.flag('guideGrid')) { <i class="gl v th" style="left:33.333%"></i><i class="gl v th" style="left:66.667%"></i><i class="gl h th" style="top:33.333%"></i><i class="gl h th" style="top:66.667%"></i> }
@@ -113,6 +120,9 @@ type Drag =
     .hs.mt{top:-6px;left:calc(50% - 5px);cursor:ns-resize}.hs.mb{bottom:-6px;left:calc(50% - 5px);cursor:ns-resize}
     .xy{position:absolute;left:50%;bottom:-24px;transform:translateX(-50%);font:600 10.5px ui-monospace,Consolas,monospace;background:rgba(0,0,0,.75);color:#fff;padding:2px 6px;border-radius:4px;white-space:nowrap}
     .gd{position:absolute;pointer-events:none;overflow:hidden}
+    .pickmode{outline:2px dashed #ffd54a;outline-offset:-2px;cursor:crosshair}
+    .spm{position:absolute;border:2px solid #ffd54a;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 0 2000px rgba(0,0,0,.25)}
+    .pickhint{position:absolute;left:8px;top:6px;background:#ffd54a;color:#1a1b26;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px}
     .gl{position:absolute;display:block}
     .gl.v{top:0;bottom:0;width:0;border-left:1px dashed rgba(255,255,255,.35)}
     .gl.h{left:0;right:0;height:0;border-top:1px dashed rgba(255,255,255,.35)}
@@ -169,6 +179,14 @@ export class Preview implements AfterViewInit {
   safe = computed(() => {
     const [W, H] = this.engine.size(); this.tick();
     return H > W ? { l: 6, t: 13, r: 14, b: 22, name: 'Shorts / Reels safe area' } : { l: 5, t: 5, r: 5, b: 5, name: 'Safe area' };
+  });
+  /** the current spot while picking (yellow ring) */
+  spotMark = computed(() => {
+    const sp = this.store.spotPick(); if (!sp) return null;
+    const c = this.store.clip(sp.clipId), s = { ...defaultSpot(), ...(c?.transitionIn?.spot ?? {}) };
+    if (sp.field === 'b') return { x: (s.bx ?? 0.5) * 100, y: (s.by ?? 0.5) * 100, r: s.r };
+    if (sp.field === 'a2') return { x: (s.x2 ?? s.x) * 100, y: (s.y2 ?? s.y) * 100, r: s.r };
+    return { x: s.x * 100, y: s.y * 100, r: s.r };
   });
   readout = computed(() => {
     const d = this.drag(); this.tick();
@@ -351,6 +369,20 @@ export class Preview implements AfterViewInit {
   down(e: PointerEvent) {
     this.store.focusArea.set('player');
     if (e.button === 2) return;
+    const sp = this.store.spotPick();
+    if (sp) {
+      // picking the spot of a zoom-through / match cut
+      const p = this.pos(e), c = this.store.clip(sp.clipId), t = c?.transitionIn;
+      if (c && t) {
+        const x = +(p.px / 100).toFixed(3), y = +(p.py / 100).toFixed(3);
+        const cur = { ...defaultSpot(), ...(t.spot ?? {}) };
+        const patch = sp.field === 'a' ? { x, y } : sp.field === 'a2' ? { x2: x, y2: y } : { bx: x, by: y };
+        this.store.setClip(c.id, { transitionIn: { ...t, spot: { ...cur, ...patch } } });
+        this.store.notify('Spot set. Press ▶ Play the transition to see it.');
+      }
+      this.store.spotPick.set(null);
+      return;
+    }
     if (this.store.fullView()) { this.engine.toggle(); return; } // in full screen a click plays or pauses
     const p = this.pos(e);
     const h = this.hitAt(p.x, p.y);

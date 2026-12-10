@@ -3,6 +3,7 @@
  * The export uses the same ids (render.rs maps each one to FFmpeg's own cross-fade or a short filter chain).
  * In both, clip A keeps playing under the transition (no frozen frame) while clip B comes in.
  */
+import { defaultSpot, drawSpot } from './spot';
 export type Src = CanvasImageSource | null;
 export type Draw = (x: CanvasRenderingContext2D, A: Src, B: Src, p: number, W: number, H: number) => void;
 
@@ -130,6 +131,13 @@ const whip = (dx: number, dy: number): Draw => (x, A, B, p, W, H) => {
 const shapeIn = (kind: string): Draw => (x, A, B, p, W, H) => { img(x, A, W, H); clipped(x, B, W, H, (c) => shapePath(c, kind, p, W, H)); };
 
 export const TRANSITIONS: TransDef[] = [
+  /* ---- into a spot: the player draws these with drawSpot (spot.ts), which needs the spot */
+  { id: 'spot-zoom', name: 'Into the spot (eye…)', group: 'Seamless', seamless: true, frames: 'mask', desc: 'Pick a spot like an eye: the camera dives into it and the next clip opens out from inside.',
+    draw: (x, A, B, p, W, H) => drawSpot(x, 'spot-zoom', defaultSpot(), A, B, p, W, H) },
+  { id: 'spot-reveal', name: 'Shape reveal', group: 'Seamless', seamless: true, frames: 'mask', desc: 'The next clip shows through a shape (eye, door, window, heart, keyhole), then opens up.',
+    draw: (x, A, B, p, W, H) => drawSpot(x, 'spot-reveal', defaultSpot(), A, B, p, W, H) },
+  { id: 'match-cut', name: 'Match cut', group: 'Seamless', seamless: true, desc: 'Pick a spot on both clips (eye → moon): they line up and one turns into the other while zooming.',
+    draw: (x, A, B, p, W, H) => drawSpot(x, 'match-cut', defaultSpot(), A, B, p, W, H) },
   /* ---- seamless: both clips move together */
   { id: 'zoom-thru', name: 'Zoom through', group: 'Seamless', seamless: true, desc: 'The camera pushes into this clip and comes out of the next one.',
     draw: (x, A, B, p, W, H) => { const q = cl((p - 0.4) / 0.2); moved(x, A, W, H, 0, 0, 1 + 2 * p * p); if (q > 0) moved(x, B, W, H, 0, 0, 1 + 2 * (1 - p) * (1 - p), 0, q); } },

@@ -8,6 +8,8 @@ import { Engine } from './core/engine';
 import { Exporter } from './core/exporter';
 import { Api } from './core/tauri';
 import { Library } from './panels/library';
+import { Mixer } from './panels/mixer';
+import { ThumbEditor } from './thumb/thumb-editor';
 import { LyricsPanel } from './panels/lyrics-panel';
 import { ShortsPanel } from './panels/shorts-panel';
 import { Preview } from './panels/preview';
@@ -21,11 +23,12 @@ import { SettingsDialog } from './panels/settings-dialog';
 import { Settings, keyName } from './core/settings';
 import { Transform } from './core/transform';
 
+type Page = 'media' | 'lyrics' | 'edit' | 'colour' | 'audio' | 'thumb' | 'export';
 type LeftTab = 'media' | 'text' | 'stickers' | 'lyrics' | 'filters' | 'transitions' | 'effects' | 'shorts' | 'templates';
 
 @Component({
   selector: 'app-root',
-  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, FxGallery, Icon, Tooltip, SettingsDialog, DialogHost, MenuHost, TemplatesPanel],
+  imports: [Library, LyricsPanel, ShortsPanel, Preview, Timeline, Inspector, ExportPanel, TextGallery, StickerGallery, FilterGallery, TransitionGallery, FxGallery, Icon, Tooltip, SettingsDialog, DialogHost, MenuHost, TemplatesPanel, Mixer, ThumbEditor],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -45,6 +48,38 @@ export class App implements OnInit {
   tf = inject(Transform);
   openSettings(t: 'look' | 'keys') { this.settingsOpen.set(t); }
   tlHeight = signal(300);
+  /* ------------------------------ pages (like DaVinci Resolve) ------------------------------ */
+  readonly pages: { id: Page; label: string; icon: string; tip: string }[] = [
+    { id: 'media', label: 'Media', icon: 'media', tip: 'Import and sort your files' },
+    { id: 'lyrics', label: 'Lyrics', icon: 'lyrics', tip: 'Type and time the lyrics' },
+    { id: 'edit', label: 'Edit', icon: 'split', tip: 'Clips, text, transitions, motion and effects' },
+    { id: 'colour', label: 'Colour', icon: 'filter', tip: 'Colour grade the clips' },
+    { id: 'audio', label: 'Audio', icon: 'audio', tip: 'Music, volumes and fades' },
+    { id: 'thumb', label: 'Thumbnail', icon: 'image', tip: 'Make the thumbnail' },
+    { id: 'export', label: 'Export', icon: 'export', tip: 'Save the video, Shorts, thumbnail and subtitles' },
+  ];
+  page = signal<Page>('edit');
+  private pageState: Record<string, { tab: LeftTab; tl: number }> = (() => {
+    const def: Record<string, { tab: LeftTab; tl: number }> = {
+      media: { tab: 'media', tl: 170 }, lyrics: { tab: 'lyrics', tl: 250 }, edit: { tab: 'media', tl: 300 },
+      colour: { tab: 'filters', tl: 160 }, audio: { tab: 'media', tl: 420 }, thumb: { tab: 'media', tl: 0 }, export: { tab: 'media', tl: 0 },
+    };
+    try { return { ...def, ...JSON.parse(localStorage.getItem('vedit.pages') || '{}') }; } catch { return def; }
+  })();
+  pagesOn = computed(() => this.settings.flag('pages'));
+  /** the page on screen (always Edit when pages are off) */
+  view = computed<Page>(() => (this.pagesOn() ? this.page() : 'edit'));
+  goPage(p: Page) {
+    if (!this.pagesOn()) { this.settings.setFlag('pages', true); }
+    const cur = this.page();
+    if (cur !== 'thumb' && cur !== 'export') this.pageState[cur] = { tab: this.leftTab(), tl: this.tlHeight() };
+    try { localStorage.setItem('vedit.pages', JSON.stringify(this.pageState)); } catch { /* fine */ }
+    this.page.set(p);
+    const st = this.pageState[p];
+    if (st && p !== 'thumb' && p !== 'export') { this.leftTab.set(st.tab); this.tlHeight.set(st.tl); }
+    this.store.pageRows.set(p === 'lyrics' ? 'lyrics' : p === 'audio' ? 'audio' : null);
+    this.store.noGrade.set(false);
+  }
   recovery = signal<{ at: number } | null>(null);
   dropping = signal(false);
   leftTabs: { id: LeftTab; label: string; icon: string; key: string }[] = [
@@ -113,6 +148,7 @@ export class App implements OnInit {
   fileMenu(e: MouseEvent) {
     this.menus.show(e, [
       { label: 'Save as…', key: 'saveAs', act: () => this.store.save(true) },
+      { label: 'Older versions… (last 20 saves)', act: () => this.versionsMenu(e) },
       { label: 'Collect project (copy it with all its files into one folder)…', act: () => this.store.collect() },
       { label: 'Find missing files in a folder…', act: () => this.store.findMissing(), off: !this.store.doc().media.some((m) => m.missing) },
       { sep: true },
@@ -120,6 +156,12 @@ export class App implements OnInit {
       { label: 'Save lyrics as .lrc…', act: () => this.exporter.exportLrc() },
       { label: 'Import subtitles (.srt / .lrc): Lyrics tab', act: () => this.leftTab.set('lyrics') },
     ], 'Project');
+  }
+  async versionsMenu(e: MouseEvent) {
+    const v = await this.store.olderVersions();
+    if (!v.length) return;
+    const fmt = (ms: number) => new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    this.menus.show(e, v.map((x) => ({ label: (x.autosave ? 'Unsaved work · ' : '') + fmt(x.at), hint: x.items + ' items', act: () => this.store.openVersion(x.file, fmt(x.at)) })), 'Older versions of this project');
   }
   historyMenu(e: MouseEvent) {
     const h = this.store.history();
@@ -177,7 +219,8 @@ export class App implements OnInit {
       else { this.store.selection.set(null); this.store.clearMulti(); }
       return;
     }
-    if (!ctrl && !e.altKey && /^Digit[1-9]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
+    if (e.shiftKey && !ctrl && !e.altKey && /^Digit[1-7]$/.test(e.code) && !act && this.pagesOn()) { this.goPage(this.pages[+e.code.slice(5) - 1].id); return; }
+    if (!ctrl && !e.altKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code) && !act) { this.leftTab.set(this.leftTabs[+e.code.slice(5) - 1].id); return; }
     // ← → on the timeline move the picked clips in time: one frame, or one second with Shift
     if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && !ctrl && !e.altKey && this.store.focusArea() === 'timeline' && this.store.picked().some((x) => ['clip', 'title', 'lyric', 'fx'].includes(x.type))) {
       e.preventDefault();
@@ -247,7 +290,7 @@ export class App implements OnInit {
       case 'save': this.store.save(); break;
       case 'saveAs': this.store.save(true); break;
       case 'import': this.importMedia(); break;
-      case 'export': this.exportOpen.set(true); break;
+      case 'export': if (this.pagesOn()) this.goPage('export'); else this.exportOpen.set(true); break;
       case 'help': this.openSettings('keys'); break;
     }
   }

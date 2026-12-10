@@ -165,6 +165,13 @@ export const Api = {
     if (!isTauri()) { LSset('vedit.mock.project', json); return; }
     return tInvoke('save_project_file', { path, json });
   },
+  /** keeps this project's unsaved work in its own backup (not shared with other projects) */
+  async projectAutosave(path: string, json: string): Promise<void> { if (isTauri()) await tInvoke('project_autosave', { path, json }); },
+  async projectVersions(path: string): Promise<{ file: string; at: number; size: number; autosave: boolean; items: number }[]> {
+    return isTauri() ? tInvoke('project_versions', { path }) : [];
+  },
+  /** clips + lyric lines + texts in a project file (0 when empty or missing) */
+  async projectItems(path: string): Promise<number> { return isTauri() ? tInvoke('project_items', { path }) : 0; },
   async loadProject(path: string): Promise<string> {
     if (!isTauri()) return LS('vedit.mock.project') ?? '';
     return tInvoke('load_project_file', { path });
@@ -201,6 +208,12 @@ export const Api = {
     const r = (await dOpen({ multiple: false, filters: [{ name: label, extensions: [ext, 'json'] }] })) as string | null;
     if (!r) return null;
     return { name: r.split(/[\\/]/).pop() || r, text: await (await fetch(convertFileSrc(r))).text() };
+  },
+  /** keeps a picture made in the editor (data URL) in V Edit's own folder; returns its path (browser: the data URL) */
+  async writeAsset(dataUrl: string, ext = 'png'): Promise<string> { return isTauri() ? tInvoke('write_asset', { b64: dataUrl, ext }) : dataUrl; },
+  async writeImage(path: string, dataUrl: string): Promise<void> {
+    if (!isTauri()) { const a = document.createElement('a'); a.href = dataUrl; a.download = path.split(/[\\/]/).pop() || 'thumbnail.jpg'; a.click(); return; }
+    await tInvoke('write_image', { path, b64: dataUrl });
   },
   /** Looks for files by name in a folder and its subfolders ("" where not found). */
   async findFiles(dir: string, names: string[]): Promise<string[]> {

@@ -37,6 +37,37 @@ pub struct RTransition {
     /// ffconcat list of frames drawn by the editor (moving shape mask, or light leak)
     #[serde(default)]
     pub frames: String,
+    /// zoom-through / shape reveal / match cut (src/app/core/spot.ts)
+    #[serde(default)]
+    pub spot: Option<RSpot>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RSpot {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub x2: Option<f64>,
+    #[serde(default)]
+    pub y2: Option<f64>,
+    #[serde(default = "half")]
+    pub bx: f64,
+    #[serde(default = "half")]
+    pub by: f64,
+    #[serde(default = "eight")]
+    pub zoom: f64,
+    #[serde(default)]
+    pub speed: String,
+    #[serde(default)]
+    pub blur: bool,
+    #[serde(default)]
+    pub flash: bool,
+}
+fn half() -> f64 { 0.5 }
+fn eight() -> f64 { 8.0 }
+impl Default for RSpot {
+    fn default() -> Self { RSpot { x: 0.5, y: 0.45, x2: None, y2: None, bx: 0.5, by: 0.5, zoom: 8.0, speed: String::new(), blur: true, flash: false } }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -604,7 +635,56 @@ fn lone_kind(k: &str) -> &'static str {
 }
 
 fn is_mask(k: &str) -> bool {
-    matches!(k, "heart" | "diamond" | "star")
+    matches!(k, "heart" | "diamond" | "star" | "spot-zoom" | "spot-reveal")
+}
+
+fn is_spot(k: &str) -> bool {
+    matches!(k, "spot-zoom" | "spot-reveal" | "match-cut")
+}
+
+/// Into a spot / shape reveal / match cut. Same numbers as spotState in src/app/core/spot.ts.
+fn spot_chain(kind: &str, sp: &RSpot, d: f64, a: &str, b: &str, out: &str, w: u32, h: u32, fps: u32, frames: Option<usize>) -> Vec<String> {
+    let dd = n(d);
+    let pi = format!("clip(it/{dd},0,1)");
+    let pt = format!("clip(t/{dd},0,1)");
+    let ease = |p: &str| if sp.speed == "end" { format!("pow({p},3)") } else { format!("({p}*{p}*(3-2*{p}))") };
+    let (ei, et) = (ease(&pi), ease(&pt));
+    let zm = sp.zoom.max(1.5);
+    let za = if kind == "spot-reveal" { format!("1+0.15*{ei}") } else { format!("1+{}*{ei}", n(zm - 1.0)) };
+    let px = format!("({}+{}*{pi})", n(sp.x), n(sp.x2.unwrap_or(sp.x) - sp.x));
+    let py = format!("({}+{}*{pi})", n(sp.y), n(sp.y2.unwrap_or(sp.y) - sp.y));
+    let zp = |z: &str, x: &str, y: &str| format!(
+        "zoompan=z='{z}':x='clip({x}*iw-iw/zoom/2,0,iw-iw/zoom)':y='clip({y}*ih-ih/zoom/2,0,ih-ih/zoom)':d=1:s={w}x{h}:fps={fps},setsar=1"
+    );
+    let tag = out;
+    let blur = if sp.blur { format!(",gblur=sigma={}:enable='between(t,{},{})'", n((w as f64 * 0.004).max(0.5)), n(d * 0.3), n(d * 0.7)) } else { String::new() };
+    let spin_a = if sp.speed == "spin" { format!(",rotate=a='PI*0.5*{et}':c=black") } else { String::new() };
+    let mut v = vec![format!("[{a}]{}{spin_a}{blur}[{tag}a]", zp(&za, &px, &py))];
+    if kind == "match-cut" {
+        let zb = format!("1+{}*(1-{ei})", n(zm - 1.0));
+        let spin_b = if sp.speed == "spin" { format!(",rotate=a='-PI*0.5*(1-{et})':c=black") } else { String::new() };
+        v.push(format!(
+            "[{b}]{}{spin_b}{blur},format=yuva420p,fade=t=in:st={}:d={}:alpha=1[{tag}b]",
+            zp(&zb, &n(sp.bx), &n(sp.by)), n(d * 0.4), n(d * 0.2)
+        ));
+    } else if let Some(fi) = frames {
+        v.push(format!("[{fi}:v]scale={w}:{h},format=gray,setpts=PTS-STARTPTS,fps={fps},trim=duration={dd}[{tag}k]"));
+        v.push(format!("[{b}]fps={fps},setsar=1{blur}[{tag}b0]"));
+        v.push(format!("[{tag}b0][{tag}k]alphamerge[{tag}b]"));
+    } else {
+        v.push(format!("[{b}]format=yuva420p,fade=t=in:st={}:d={}:alpha=1[{tag}b]", n(d * 0.4), n(d * 0.2)));
+    }
+    if sp.flash {
+        v.push(format!("[{tag}a][{tag}b]overlay=eof_action=pass[{tag}m]"));
+        v.push(format!(
+            "color=c=white:s={w}x{h}:r={fps}:d={dd},format=yuva420p,colorchannelmixer=aa=0.9,fade=t=in:st={}:d={}:alpha=1,fade=t=out:st={}:d={}:alpha=1[{tag}w]",
+            n(d * 0.38), n(d * 0.12), n(d * 0.5), n(d * 0.12)
+        ));
+        v.push(format!("[{tag}m][{tag}w]overlay=eof_action=pass,format=yuv420p[{out}]"));
+    } else {
+        v.push(format!("[{tag}a][{tag}b]overlay=eof_action=pass,format=yuv420p[{out}]"));
+    }
+    v
 }
 
 /// FFmpeg's own cross-fade for a transition id, when it has one.
@@ -1198,7 +1278,12 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             } else {
                 None
             };
-            g.extend(mix_chain(&kind, hd, &format!("tl{j}"), &format!("hd{k}"), &format!("mx{k}"), w, h, fps, fidx));
+            if is_spot(&kind) {
+                let sp = c.transition_in.as_ref().and_then(|t| t.spot.clone()).unwrap_or_default();
+                g.extend(spot_chain(&kind, &sp, hd, &format!("tl{j}"), &format!("hd{k}"), &format!("mx{k}"), w, h, fps, fidx));
+            } else {
+                g.extend(mix_chain(&kind, hd, &format!("tl{j}"), &format!("hd{k}"), &format!("mx{k}"), w, h, fps, fidx));
+            }
             g.push(format!("[mx{k}]setpts=PTS-STARTPTS{hold},setpts=PTS-STARTPTS+{}/TB[mv{k}]", n(gs(c.start))));
             let next = format!("m{k}");
             g.push(format!("[{cur}][mv{k}]overlay=enable='{}':eof_action=pass[{next}]", win(c.start, c.start + hd)));
@@ -1499,7 +1584,7 @@ mod tests {
         let mut c = clip("video", "a.mp4", 0, 10.0, 10.0);
         c.in_point = 2.0;
         c.fade_in = 1.0;
-        c.transition_in = Some(RTransition { kind: "fade".into(), duration: 1.0, frames: String::new() });
+        c.transition_in = Some(RTransition { kind: "fade".into(), duration: 1.0, frames: String::new(), spot: None });
         let o = clip_to_range(&c, 12.0, 25.0).unwrap();
         assert!((o.start - 0.0).abs() < 1e-9);
         assert!((o.length - 8.0).abs() < 1e-9);
@@ -1525,7 +1610,7 @@ mod tests {
         a.looped = true;
         a.region = 10.0;
         let mut b = clip("video", "b.mp4", 0, 25.0, 5.0);
-        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.5, frames: String::new() });
+        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.5, frames: String::new(), spot: None });
         let req = RenderRequest { width: 1280, height: 720, fps: 30, end: 30.0, output: "o.mp4".into(), clips: vec![a, b], ..Default::default() };
         let p = build_plan(&req).unwrap();
         assert_eq!(p.pre.iter().filter(|x| x.as_str() == "a.mp4").count(), 3);
@@ -1542,7 +1627,7 @@ mod tests {
         let mut a = clip("video", "a.mp4", 0, 0.0, 4.0);
         a.src_dur = 4.2; // only 0.2 s after the out point
         let mut b = clip("video", "b.mp4", 0, 4.0, 4.0);
-        b.transition_in = Some(RTransition { kind: "zoom-thru".into(), duration: 1.0, frames: String::new() });
+        b.transition_in = Some(RTransition { kind: "zoom-thru".into(), duration: 1.0, frames: String::new(), spot: None });
         let req = RenderRequest { width: 640, height: 360, fps: 25, end: 8.0, output: "o.mp4".into(), clips: vec![a, b], ..Default::default() };
         let p = build_plan(&req).unwrap();
         assert!(p.graph.contains("trim=start=0:duration=4.2,setpts=PTS-STARTPTS,setpts='if(lt(T,2.2),PTS,(2.2+(T-2.2)*1.4)/TB)'"), "{}", p.graph);
@@ -1552,7 +1637,7 @@ mod tests {
     #[test]
     fn lone_transition_comes_in_from_black_or_the_side() {
         let mut b = clip("video", "b.mp4", 0, 1.0, 4.0);
-        b.transition_in = Some(RTransition { kind: "whip-left".into(), duration: 1.0, frames: String::new() });
+        b.transition_in = Some(RTransition { kind: "whip-left".into(), duration: 1.0, frames: String::new(), spot: None });
         let req = RenderRequest { width: 640, height: 360, fps: 25, end: 5.0, output: "o.mp4".into(), clips: vec![b], ..Default::default() };
         let p = build_plan(&req).unwrap();
         assert!(p.graph.contains("overlay=x='640*pow(1-clip((t-1)/1,0,1),3)'"), "{}", p.graph);
@@ -1609,6 +1694,42 @@ mod tests {
         }
         assert_eq!(pip_box(&RClip { box_w: 0.4, box_ar: 9.0 / 16.0, ..Default::default() }, 1920), (768, 1366));
         assert!(plain_error("av_interleaved_write_frame(): Permission denied", "C:/Users/x/Videos/a.mp4").unwrap().contains("Controlled folder access"));
+    }
+
+    #[test]
+    fn real_render_spot_zoom_reveal_and_match_cut() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-spot-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        ff(&["-f", "lavfi", "-i", "testsrc=size=320x180:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("a.mp4")]);
+        ff(&["-f", "lavfi", "-i", "smptebars=size=320x180:rate=25:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", &p("b.mp4")]);
+        // a mask that is a growing white disc (what spotMask draws)
+        for k in 0..25 {
+            let r = 10 + k * 8;
+            ff(&["-f", "lavfi", "-i", &format!("color=black:size=480x270,geq=lum='255*lte(hypot(X-240,Y-135),{r})'"), "-frames:v", "1", &p(&format!("m{k}.png"))]);
+        }
+        let mut list = String::from("ffconcat version 1.0\n");
+        for k in 0..25 { list += &format!("file '{}'\nduration 0.04\n", p(&format!("m{k}.png")).replace('\\', "/")); }
+        list += &format!("file '{}'\n", p("m24.png").replace('\\', "/"));
+        std::fs::write(d.join("m.ffconcat"), list).unwrap();
+        for (kind, frames, speed, flash) in [("spot-zoom", true, "smooth", true), ("spot-reveal", true, "end", false), ("match-cut", false, "spin", true)] {
+            let a = clip("video", &p("a.mp4"), 0, 0.0, 2.0);
+            let mut b = clip("video", &p("b.mp4"), 0, 2.0, 2.0);
+            b.transition_in = Some(RTransition {
+                kind: kind.into(), duration: 1.0, frames: if frames { p("m.ffconcat") } else { String::new() },
+                spot: Some(RSpot { x: 0.3, y: 0.4, x2: Some(0.35), y2: None, bx: 0.7, by: 0.3, zoom: 6.0, speed: speed.into(), blur: true, flash }),
+            });
+            let req = RenderRequest { id: format!("sp{kind}"), output: p(&format!("o-{kind}.mp4")), width: 320, height: 180, fps: 25, end: 4.0, clips: vec![a, b], ..Default::default() };
+            let plan = build_plan(&req).unwrap();
+            assert!(plan.graph.contains("zoompan"), "{kind}: {}", plan.graph);
+            if frames { assert!(plan.graph.contains("alphamerge"), "{kind}"); }
+            run(&req, &d).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let info = crate::media::probe(&p(&format!("o-{kind}.mp4"))).unwrap();
+            assert!((info.duration - 4.0).abs() < 0.2, "{kind}: length {}", info.duration);
+        }
     }
 
     #[test]
@@ -1675,7 +1796,7 @@ mod tests {
         for i in 0..4 {
             let mut c = clip("video", &p(if i % 2 == 0 { "a.mp4" } else { "b.mp4" }), 0, starts[i], starts[i + 1] - starts[i]);
             c.src_dur = 6.0;
-            c.transition_in = kinds[i].map(|k| RTransition { kind: k.into(), duration: 0.8, frames: String::new() });
+            c.transition_in = kinds[i].map(|k| RTransition { kind: k.into(), duration: 0.8, frames: String::new(), spot: None });
             clips.push(c);
         }
         let req = RenderRequest { id: "bl".into(), output: p("o.mp4"), width: 160, height: 90, fps: 30, end: 8.25, clips, ..Default::default() };
@@ -1815,7 +1936,7 @@ mod tests {
             a.src_dur = 3.0;
             let mut b = clip("video", &p("b.mp4"), 0, 2.0, 2.0);
             let frames = if is_mask(id) { p("mask.ffconcat") } else if id.starts_with("leak") { p("leak.ffconcat") } else { String::new() };
-            b.transition_in = Some(RTransition { kind: id.into(), duration: 1.0, frames });
+            b.transition_in = Some(RTransition { kind: id.into(), duration: 1.0, frames, spot: None });
             let out = p(&format!("o-{id}.mp4"));
             let req = RenderRequest { id: id.into(), output: out.clone(), width: 320, height: 180, fps: 25, end: 4.0, clips: vec![a, b], ..Default::default() };
             run(&req, &d).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -1876,11 +1997,11 @@ mod tests {
         a.looped = true; a.region = 4.0; a.has_audio = true; a.audio_on = true; a.volume = 0.5;
         a.effect = REffect { brightness: 0.1, contrast: 1.2, saturation: 0.8, blur: 1.0, vignette: true, ..Default::default() };
         let mut b = clip("video", &p("clipB.mp4"), 0, 10.0, 3.0);
-        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.0, frames: String::new() });
-        b.transition_out = Some(RTransition { kind: "fade".into(), duration: 0.5, frames: String::new() });
+        b.transition_in = Some(RTransition { kind: "dissolve".into(), duration: 1.0, frames: String::new(), spot: None });
+        b.transition_out = Some(RTransition { kind: "fade".into(), duration: 0.5, frames: String::new(), spot: None });
         let mut im = clip("image", &p("img.png"), 1, 13.0, 3.0);
         im.fit = "contain".into();
-        im.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.8, frames: String::new() });
+        im.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.8, frames: String::new(), spot: None });
         let mut s = clip("audio", &p("song.wav"), 0, 0.0, 16.0); // loops the 3s song
         s.looped = true; s.audio_on = true; s.has_audio = true; s.region = 3.0; s.fade_in = 1.0; s.fade_out = 2.0; s.volume = 0.9;
         let ov = ROverlay { path: p("lyric.png"), start: 2.0, end: 6.0, x: 20.0, y: 280.0, fade_in: 0.3, fade_out: 0.3, slide: Some(RSlide { dir: "up".into(), distance: 30.0, duration: 0.4 }), concat: false };
@@ -1979,12 +2100,12 @@ mod tests {
         a.speed = 2.0; a.region = 6.0; a.has_audio = true; a.audio_on = true; a.fit = "blur".into(); a.zoom = 1.2; a.darkness = 0.2;
         let mut b = clip("video", &p("v.mp4"), 0, 3.0, 3.0);
         b.speed = 0.5; b.region = 1.5; b.has_audio = true; b.audio_on = true; b.fit = "contain".into(); b.zoom = 1.5; b.pan_y = 0.0;
-        b.transition_in = Some(RTransition { kind: "flash".into(), duration: 0.5, frames: String::new() });
+        b.transition_in = Some(RTransition { kind: "flash".into(), duration: 0.5, frames: String::new(), spot: None });
         b.effect.hue = 90.0;
         b.vol_pts = vec![VolPt { t: 0.0, v: 1.0 }, VolPt { t: 2.0, v: 0.3 }];
         let mut pipc = clip("video", &p("v.mp4"), 1, 1.0, 3.0);
         pipc.pip = true; pipc.box_x = 0.8; pipc.box_y = 0.3; pipc.box_w = 0.3; pipc.region = 3.0;
-        pipc.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.5, frames: String::new() });
+        pipc.transition_in = Some(RTransition { kind: "slide-left".into(), duration: 0.5, frames: String::new(), spot: None });
         let o = ROverlay { path: p("t.ffconcat"), start: 1.0, end: 3.0, x: 0.0, y: 300.0, concat: true, ..Default::default() };
         let req = RenderRequest { id: "s1".into(), output: p("out.mp4"), width: 640, height: 360, fps: 25, end: 6.0, clips: vec![a, b, pipc], overlays: vec![o], ..Default::default() };
         run(&req, &d).unwrap_or_else(|e| panic!("{e}"));

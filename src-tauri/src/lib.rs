@@ -84,8 +84,24 @@ fn write_text_file(path: String, text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_project_file(path: String, json: String) -> Result<(), String> {
+fn save_project_file(app: AppHandle, path: String, json: String) -> Result<(), String> {
+    project::keep_version(&data_dir(&app), &path);
     project::save(&path, &json)
+}
+
+#[tauri::command]
+fn project_autosave(app: AppHandle, path: String, json: String) -> Result<(), String> {
+    project::project_autosave(&data_dir(&app), &path, &json)
+}
+
+#[tauri::command]
+fn project_versions(app: AppHandle, path: String) -> Vec<project::VersionInfo> {
+    project::list_versions(&data_dir(&app), &path)
+}
+
+#[tauri::command]
+fn project_items(path: String) -> usize {
+    project::project_items(&path)
 }
 
 #[tauri::command]
@@ -157,6 +173,34 @@ fn templates_write(app: AppHandle, json: String) -> Result<(), String> {
     let tmp = d.join("templates.json.part");
     std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, d.join("templates.json")).map_err(|e| e.to_string())
+}
+
+/// A picture made in the editor (a frame for the thumbnail, a cut-out): kept in V Edit's own data folder.
+#[tauri::command]
+fn write_asset(app: AppHandle, b64: String, ext: String) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    let raw = b64.split_once(',').map(|x| x.1).unwrap_or(&b64);
+    let bytes = base64::engine::general_purpose::STANDARD.decode(raw).map_err(|e| e.to_string())?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    let dir = data_dir(&app).join("assets");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(4).collect();
+    let p = dir.join(format!("{:016x}.{}", h.finish(), if ext.is_empty() { "png".into() } else { ext }));
+    if !p.exists() { std::fs::write(&p, bytes).map_err(|e| e.to_string())?; }
+    Ok(p.to_string_lossy().into_owned())
+}
+
+/// Saves a picture (the thumbnail) where the user chose.
+#[tauri::command]
+fn write_image(path: String, b64: String) -> Result<(), String> {
+    let raw = b64.split_once(',').map(|x| x.1).unwrap_or(&b64);
+    let bytes = base64::engine::general_purpose::STANDARD.decode(raw).map_err(|e| e.to_string())?;
+    if let Some(d) = std::path::Path::new(&path).parent() { let _ = std::fs::create_dir_all(d); }
+    std::fs::write(&path, bytes).map_err(|e| {
+        let l = e.to_string().to_lowercase();
+        if l.contains("denied") || l.contains("os error 5") { format!("Windows did not allow V Edit to save here ({e}). If this is Documents, Pictures or Desktop, allow V Edit in Windows Security › Ransomware protection, or choose another folder.") } else { e.to_string() }
+    })
 }
 
 /// Copies one file (Collect project). Makes the folder first.
@@ -278,7 +322,7 @@ pub fn run() {
             ffmpeg_status, probe_media, make_thumbnail, get_waveform, sound_info, make_proxy, read_lyrics_tags,
             write_overlay, write_text_file, save_project_file, load_project_file,
             autosave_write, autosave_read, session_start, session_end, files_exist,
-            default_output_dir, reveal_in_folder, check_writable, open_path, find_files, copy_file, templates_read, templates_write,
+            default_output_dir, reveal_in_folder, check_writable, open_path, find_files, copy_file, templates_read, templates_write, project_autosave, project_versions, project_items, write_asset, write_image,
             queue_add, queue_list, queue_cancel, queue_remove, queue_clear_finished
         ])
         .run(tauri::generate_context!())

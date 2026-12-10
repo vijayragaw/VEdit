@@ -1,3 +1,4 @@
+import { Spot, defaultSpot, isSpot, spotMask } from './spot';
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { Dialogs } from '../ui/dialog';
 import { Api, FfStatus, JobView } from './tauri';
@@ -163,8 +164,9 @@ export class Exporter {
       const def = transDef(c.transitionIn?.kind), a = prevOf(c, clips);
       if (def?.frames && a && c.start >= o.start) {
         this.prep.set('Preparing transitions');
-        rc.transitionIn = { ...c.transitionIn!, kind: def.id, frames: await this.transFrames(id, c.id, def.id, def.frames, transLen(c, a), s.fps) };
+        rc.transitionIn = { ...c.transitionIn!, kind: def.id, frames: await this.transFrames(id, c.id, def.id, def.frames, transLen(c, a), s.fps, c.transitionIn?.spot ?? defaultSpot()) };
       } else if (c.transitionIn) rc.transitionIn = { ...c.transitionIn, kind: def?.id ?? c.transitionIn.kind };
+      if (rc.transitionIn && isSpot(rc.transitionIn.kind)) rc.transitionIn.spot = c.transitionIn?.spot ?? defaultSpot();
       rclips.push(rc);
     }
     if (missing.length) throw new Error('These files are missing: ' + [...new Set(missing)].join(', ') + '. Relink them in the Media panel.');
@@ -257,7 +259,7 @@ export class Exporter {
   }
 
   /** Frames for a shape (white on black) or light-leak transition, at a quarter of the size; FFmpeg scales them up. */
-  private async transFrames(id: string, cid: string, kind: string, what: 'mask' | 'leak', dur: number, fps: number): Promise<string> {
+  private async transFrames(id: string, cid: string, kind: string, what: 'mask' | 'leak', dur: number, fps: number, spot: Spot = defaultSpot()): Promise<string> {
     const W = 480, H = 270, n = Math.max(2, Math.ceil(dur * fps));
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const x = cv.getContext('2d')!;
@@ -266,7 +268,8 @@ export class Exporter {
     for (let k = 0; k < n; k++) {
       const p = (k + 0.5) / n;
       x.clearRect(0, 0, W, H);
-      if (what === 'mask') { x.fillStyle = '#000'; x.fillRect(0, 0, W, H); x.fillStyle = '#fff'; x.beginPath(); shapePath(x, kind, p, W, H); x.fill(); }
+      if (isSpot(kind)) spotMask(x, kind, spot, p, W, H);
+      else if (what === 'mask') { x.fillStyle = '#000'; x.fillRect(0, 0, W, H); x.fillStyle = '#fff'; x.beginPath(); shapePath(x, kind, p, W, H); x.fill(); }
       else leakLayer(x, p, W, H, kind === 'leak-warm');
       last = await Api.writeOverlay(id, `tr_${cid}_${k}`, cv.toDataURL('image/png').split(',')[1]);
       list += `file ${q(last)}\nduration ${(dur / n).toFixed(4)}\n`;
@@ -288,7 +291,7 @@ export class Exporter {
       blend: c.blend && c.blend.on !== false && c.blend.mode !== 'normal' ? c.blend.mode : '',
       kind, path, layer, start: c.start, length: c.length, inPoint: c.inPoint, region: c.region, lead: c.lead, looped: c.loop && kind !== 'image',
       hasAudio, audioOn: c.audioOn && !trackMuted, volume: c.volume, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
-      transitionIn: c.transitionIn as ({ kind: string; duration: number; frames?: string } | null), transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
+      transitionIn: c.transitionIn as ({ kind: string; duration: number; frames?: string; spot?: unknown } | null), transitionOut: c.transitionOut, effect: c.effect, fit: c.fit,
       speed: kind === 'image' ? 1 : c.speed || 1, zoom: c.zoom || 1, panX: c.panX ?? 0.5, panY: c.panY ?? 0.5, darkness: c.darkness || 0,
       pip: !!c.pip, boxX: c.boxX ?? 0.5, boxY: c.boxY ?? 0.5, boxW: c.boxW ?? 0.4, boxAr: c.pip ? c.boxAr ?? 0 : 0,
       volPts: (c.volPts ?? []).slice().sort((a, b) => a.t - b.t),

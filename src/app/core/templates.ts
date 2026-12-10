@@ -11,8 +11,9 @@ import { Clip, Effect, LyricStyle, Title, Transition, lineMotion, trackOf, uid }
 import { Movable } from './motion';
 import { Fx } from './effects';
 import { PicTools } from './cutout';
+import type { Thumb } from './thumb';
 
-export type TplKind = 'text' | 'title' | 'grade' | 'fx' | 'motion' | 'cutout' | 'transition';
+export type TplKind = 'text' | 'title' | 'grade' | 'fx' | 'motion' | 'cutout' | 'transition' | 'thumb';
 export const TPL_KINDS: { k: TplKind; name: string; many: string }[] = [
   { k: 'text', name: 'Text look', many: 'Text looks' },
   { k: 'title', name: 'Title design', many: 'Title designs' },
@@ -21,6 +22,7 @@ export const TPL_KINDS: { k: TplKind; name: string; many: string }[] = [
   { k: 'motion', name: 'Motion', many: 'Motion' },
   { k: 'cutout', name: 'Cut out', many: 'Cut outs' },
   { k: 'transition', name: 'Transition', many: 'Transitions' },
+  { k: 'thumb', name: 'Thumbnail design', many: 'Thumbnail designs' },
 ];
 export const kindName = (k: TplKind) => TPL_KINDS.find((x) => x.k === k)?.name ?? k;
 
@@ -32,6 +34,7 @@ export interface TplData {
   motion?: Movable;
   cut?: PicTools & { blend?: Clip['blend'] };
   trans?: Transition;
+  thumb?: Thumb;
 }
 export interface Template { id: string; kind: TplKind; name: string; fav?: boolean; at: number; data: TplData }
 
@@ -138,6 +141,12 @@ export class Templates {
   }
 
   /* ------------------------------ applying ------------------------------ */
+  /** Keeps a template made somewhere else (thumbnail designs). */
+  async add(kind: TplKind, name: string, data: TplData) {
+    await this.load();
+    await this.save([...this.list(), { id: uid(), kind, name, at: Date.now(), data }]);
+    this.store.notify(`Template "${name}" saved`);
+  }
   /** Puts a template on the selection (title designs are added at the playhead). Returns false when it does not fit. */
   apply(t: Template, quiet = false): boolean {
     const st = this.store, s = st.selection(), d = st.doc(), x = t.data;
@@ -194,6 +203,7 @@ export class Templates {
         if (s?.type !== 'clip') return fail('Select the clip the transition goes into.');
         st.setClip(s.id, { transitionIn: structuredClone(x.trans!) }); say('Transition used'); return true;
       }
+      case 'thumb': return fail('Open the Thumbnail page and pick it under Designs.');
       case 'fx': {
         if (d.fxLocked) return fail('Effects is locked. Click its 🔒 to unlock it.');
         const t0 = s?.type === 'fx' ? (d.fx ?? []).find((f) => f.id === s.id)?.start ?? st.time() : st.time();

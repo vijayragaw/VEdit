@@ -23,6 +23,7 @@ export const FLAG_DEFAULTS = {
   guideGrid: false, // rule-of-thirds grid
   guideSafe: false, // Shorts / Reels safe area
   proxy: false, // smooth preview copies for big videos
+  pages: true, // pages like DaVinci Resolve (off = Simple: one page)
 };
 
 export const SHORTCUTS: Shortcut[] = [

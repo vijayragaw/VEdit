@@ -90,7 +90,7 @@
       }
     </nav>
   }
-  <button class="keys simple" (click)="settings.setFlag('pages', !pagesOn()); goPage('edit')" [title]="pagesOn() ? 'Simple: everything on one page' : 'Pages: one page for each job, like DaVinci Resolve'">{{ pagesOn() ? 'Simple' : 'Pages' }}</button>
+  <button class="keys simple" (click)="toggleSimple()" [title]="pagesOn() ? 'Simple: everything on one page' : 'Pages: one page for each job, like DaVinci Resolve'">{{ pagesOn() ? 'Simple' : 'Pages' }}</button>
   <span class="sp"></span>
   <button class="keys" (click)="openSettings('keys')" title="See and change all shortcuts (?)">@if (!pagesOn()) { <kbd>Space</kbd> play <kbd>S</kbd> split <kbd>T</kbd> add text <kbd>Ctrl+Z</kbd> undo } <kbd>?</kbd> shortcuts</button>
   <span class="mute">Everything runs on this computer. Nothing is uploaded.</span>

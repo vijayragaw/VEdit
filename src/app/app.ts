@@ -69,6 +69,13 @@ export class App implements OnInit {
   pagesOn = computed(() => this.settings.flag('pages'));
   /** the page on screen (always Edit when pages are off) */
   view = computed<Page>(() => (this.pagesOn() ? this.page() : 'edit'));
+  /** Simple = one page (today's layout); Pages = one page per job */
+  toggleSimple() {
+    const on = !this.pagesOn();
+    if (!on) this.goPage('edit');
+    this.settings.setFlag('pages', on);
+    if (!on) this.store.pageRows.set(null);
+  }
   goPage(p: Page) {
     if (!this.pagesOn()) { this.settings.setFlag('pages', true); }
     const cur = this.page();

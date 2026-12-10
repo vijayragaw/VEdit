@@ -2,6 +2,7 @@ import { Dialogs } from '../ui/dialog';
 import { Component, HostListener, inject, input, output, signal } from '@angular/core';
 import { FIXED_KEYS, SHORTCUTS, Settings, THEMES, keyLabel, keyName } from '../core/settings';
 import { Icon } from '../ui/icons';
+import { Updater } from '../core/updater';
 
 /** Settings: colour theme, interface size, hover help, and the keyboard shortcuts (change any of them). */
 @Component({
@@ -35,6 +36,12 @@ import { Icon } from '../ui/icons';
           <div class="sec">Help</div>
           <label class="inl"><input type="checkbox" [checked]="s.hoverHelp()" (change)="s.setHoverHelp($any($event.target).checked)" /> Show an explanation when the mouse rests on a button or setting</label>
           <label class="inl"><input type="checkbox" [checked]="s.autoFill()" (change)="s.setAutoFill($any($event.target).checked)" /> New pictures fill the gap to the next clip, or to the end of the song</label>
+          <div class="sec">Updates</div>
+          <label class="inl" title="V Edit asks before updating. Nothing is installed without your click."><input type="checkbox" [checked]="s.flag('autoUpdate')" (change)="s.setFlag('autoUpdate', $any($event.target).checked)" /> Check for a new version when V Edit starts</label>
+          <div class="row" style="margin-top:8px;gap:8px;align-items:center">
+            <button type="button" class="sm" (click)="up.check(true)" [disabled]="!!up.busy()">Check now</button>
+            <span class="mute small">@if (up.busy()) { {{ up.busy() }}… } @else if (up.version()) { You have V Edit {{ up.version() }} }</span>
+          </div>
         } @else {
           <p class="mute small" style="margin-top:0">Click a shortcut, then press the new key. <b>Esc</b> cancels.</p>
           @for (g of groups; track g) {
@@ -85,6 +92,7 @@ import { Icon } from '../ui/icons';
 })
 export class SettingsDialog {
   private dialogs = inject(Dialogs);
+  up = inject(Updater);
   async resetKeys() {
     if (!(await this.dialogs.confirm('Reset all shortcuts?', 'Every shortcut you changed goes back to its default key.', 'Reset all'))) return;
     this.s.resetKeys(); this.note.set('All shortcuts are back to their defaults.');

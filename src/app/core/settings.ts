@@ -24,6 +24,7 @@ export const FLAG_DEFAULTS = {
   guideSafe: false, // Shorts / Reels safe area
   proxy: false, // smooth preview copies for big videos
   pages: true, // pages like DaVinci Resolve (off = Simple: one page)
+  autoUpdate: true, // check GitHub for a new version when V Edit starts
 };
 
 export const SHORTCUTS: Shortcut[] = [

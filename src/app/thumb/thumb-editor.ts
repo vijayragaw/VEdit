@@ -1,6 +1,6 @@
 import { AfterViewInit, Component, ElementRef, HostListener, OnDestroy, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { Store } from '../core/store';
-import { Api } from '../core/tauri';
+import { Api, isTauri } from '../core/tauri';
 import { Dialogs } from '../ui/dialog';
 import { Menus, MenuItem } from '../ui/menu';
 import { Slider } from '../ui/ui';
@@ -10,9 +10,10 @@ import { defaultEffect, uid } from '../core/models';
 import {
   BLENDS, EMOJI, ICONS, Layer, TEXTURES, THUMB_SIZES, THUMB_TEMPLATES, Thumb, ThumbStart, lastBoxes, newIcon, newImage, newShape, newStroke, newText,
   newTexture, newThumb, renderThumb, setThumbRedraw, thumbFile,
+  STILL_FX, StillFx, adaptThumb, colourBehind, colourSet, contrast, frameScore, pictureColours, rgbOf, thumbAdvice, thumbReady,
 } from '../core/thumb';
 
-type Mode = 'move' | 'brush' | 'lasso' | 'cutpaint' | 'cuterase' | 'blurpaint' | 'blurerase';
+type Mode = 'move' | 'brush' | 'lasso' | 'cutpaint' | 'cuterase' | 'blurpaint' | 'blurerase' | 'pick';
 type LeftTab = 'layers' | 'add' | 'templates';
 
 /** The Thumbnail page: layers on the left, the picture in the middle, the selected layer's settings on the right. */
@@ -83,8 +84,8 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
   start(): ThumbStart {
     const d = this.store.doc();
     const pic = d.media.find((m) => m.kind === 'image' && !m.missing)?.path ?? null;
-    const credits = d.lyrics.length ? '' : '';
-    return { bg: this.lastFrame ?? pic, title: d.name && d.name !== 'Untitled' ? d.name : 'பாடல் தலைப்பு', title2: 'Lyric Video', credits, photo: pic };
+    const f = this.fromProject();
+    return { bg: this.lastFrame ?? pic, title: f.title || 'பாடல் தலைப்பு', title2: 'Lyric Video', credits: f.credits, photo: pic };
   }
   lastFrame: string | null = null;
   async newVersion(fromTpl?: string) {
@@ -105,7 +106,9 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
   }
   setSize(id: string) {
     const s = THUMB_SIZES.find((x) => x.id === id); if (!s) return;
-    this.edit((t) => { t.w = s.w; t.h = s.h; });
+    const t0 = this.thumb(); if (!t0 || (t0.w === s.w && t0.h === s.h)) return;
+    const a = adaptThumb(t0, s.w, s.h);
+    this.edit((t) => { t.w = a.w; t.h = a.h; t.layers = a.layers; });
     this.fit();
   }
   async useTemplate(id: string) {
@@ -205,6 +208,8 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
       { label: 'Bring forward', act: () => this.move(l.id, 1) }, { label: 'Send backward', act: () => this.move(l.id, -1) },
       { label: l.clip ? 'Stop clipping' : 'Clip to layer below (show only inside it)', act: () => this.editLayer(l.id, (x) => { x.clip = !x.clip; }) },
       { label: 'Group with layer below', act: () => this.groupBelow(l) },
+      ...this.others().map((o) => ({ label: 'Copy to ' + o.t.name, act: () => this.copyTo(l.id, o.i) })),
+      ...(this.others().length > 1 ? [{ label: 'Copy to all other versions', act: () => this.copyTo(l.id, 'all' as const) }] : []),
       ...(l.group ? [{ label: 'Ungroup', act: () => this.editLayer(l.id, (x) => { x.group = null; }) }] : []),
       { sep: true },
       { label: l.hidden ? 'Show' : 'Hide', act: () => this.editLayer(l.id, (x) => { x.hidden = !x.hidden; }) },
@@ -359,6 +364,7 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
     if (e.button !== 0) return;
     e.preventDefault();
     const p = this.at(e), m = this.mode();
+    if (m === 'pick') { this.pickAt(p.fx, p.fy); return; }
     if (m === 'brush' || m.endsWith('paint') || m.endsWith('erase') || m === 'lasso') { this.paintDown(e, p); return; }
     let l = handle ? this.sel() : this.hit(p.fx, p.fy);
     if (!handle) this.selId.set(l?.id ?? null);
@@ -527,7 +533,7 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
   cutClear() { this.sub('image', { cut: { on: false, pts: [], strokes: [], feather: 10 } }); }
   modeTip = computed(() => ({
     move: '', brush: 'Drag on the picture to paint. Each stroke is its own layer.', lasso: 'Click around the person (or drag). The outline closes by itself.',
-    cutpaint: 'Paint to add to the cut-out.', cuterase: 'Paint to take away from the cut-out.', blurpaint: 'Paint where it should be blurred.', blurerase: 'Paint to make it sharp again.',
+    cutpaint: 'Paint to add to the cut-out.', cuterase: 'Paint to take away from the cut-out.', blurpaint: 'Paint where it should be blurred.', blurerase: 'Paint to make it sharp again.', pick: 'Click the picture to take that colour.',
   } as Record<Mode, string>)[this.mode()]);
   myThumbs = computed(() => this.tp.of(['thumb']));
   tplPreview(id: string) {
@@ -537,4 +543,246 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
     return c.toDataURL('image/jpeg', 0.7);
   }
   tplPreviews = computed(() => { this.store.doc().name; return Object.fromEntries(THUMB_TEMPLATES.map((t) => [t.id, this.tplPreview(t.id)])); });
+
+  /* ============================== 2.3.2: part 2 ============================== */
+
+  /* ---- song details from the project (intro card, then the project name and titles) */
+  fromProject(): { title: string; credits: string } {
+    const d = this.store.doc();
+    const intro = d.cards?.intro;
+    const title = (intro?.title || '').trim() || (d.name && d.name !== 'Untitled' ? d.name : '');
+    let credits = (intro?.subtitle || '').trim();
+    if (!credits) {
+      const t = d.titles.find((x) => /singer|music|lyrics|பாடல்|இசை|குரல்/i.test(x.text));
+      if (t) credits = t.text.replace(/\|/g, ' · ');
+    }
+    return { title, credits };
+  }
+  fillFromProject() {
+    const t = this.thumb(); if (!t) return;
+    const f = this.fromProject();
+    if (!f.title && !f.credits) { this.store.notify('The project has no song name yet. Type it in the intro card (Edit page › Cards) or name the project.'); return; }
+    const texts = t.layers.filter((l) => l.kind === 'text' && l.text).sort((a, b) => b.text!.size - a.text!.size);
+    if (!texts.length) { if (f.title) this.addText(); return; }
+    const credit = texts.find((l) => /singer|music|lyrics|credit|பாடல்|இசை/i.test(l.text!.text + ' ' + l.name)) ?? (texts.length > 2 ? texts[texts.length - 1] : null);
+    this.edit((x) => {
+      const big = x.layers.find((l) => l.id === texts[0].id);
+      if (big && f.title) { big.text!.text = big.text!.text === big.text!.text.toUpperCase() && /[a-z]/i.test(big.text!.text) ? f.title.toUpperCase() : f.title; big.name = f.title.slice(0, 24); }
+      const cr = credit && credit.id !== texts[0].id ? x.layers.find((l) => l.id === credit.id) : null;
+      if (cr && f.credits) { cr.text!.text = f.credits; cr.name = 'Credits'; }
+    });
+    this.store.notify('Filled in: ' + [f.title && 'song name', f.credits && 'credits'].filter(Boolean).join(' and ') + '.');
+  }
+
+  /* ---- Shorts version of the same design */
+  makeShorts() {
+    const t = this.thumb(); if (!t) return;
+    const a = adaptThumb(t, 1080, 1920);
+    a.id = uid(); a.name = t.name + ' Shorts';
+    this.store.update((d) => { d.thumbs = [...(d.thumbs ?? []), a]; });
+    this.cur.set(this.thumbs().length - 1); this.selId.set(null); this.fit();
+    this.store.notify('Shorts version made. Move things into the middle if they look small.');
+  }
+
+  /* ---- copy layers to other versions */
+  others = computed(() => this.thumbs().map((t, i) => ({ t, i })).filter((x) => x.i !== this.cur()));
+  copyTo(layerId: string, to: number | 'all') {
+    const src = this.thumb(); const l = src?.layers.find((x) => x.id === layerId); if (!src || !l) return;
+    this.store.update((d) => {
+      (d.thumbs ?? []).forEach((t, i) => {
+        if (i === this.cur() || (to !== 'all' && i !== to)) return;
+        const c = t.w === src.w && t.h === src.h ? structuredClone(l) : adaptThumb({ ...src, layers: [l] }, t.w, t.h).layers[0];
+        t.layers.push({ ...c, id: uid() });
+      });
+    });
+    this.store.notify(to === 'all' ? 'Copied to every other version.' : 'Copied to ' + this.thumbs()[to].name + '.');
+  }
+
+  /* ---- colours: from the picture, matching sets, contrast, colour picker */
+  colours = signal<string[]>([]);
+  readColours() { const t = this.thumb(); if (t) this.colours.set(pictureColours(t)); }
+  behind = computed(() => { this.boxTick(); const t = this.thumb(), l = this.sel(); if (!t || !l || l.kind !== 'text') return null; try { return colourBehind(t, l.id); } catch { return null; } });
+  suggest = computed(() => { const b = this.behind(); return b ? colourSet(b) : []; });
+  contrastNow = computed(() => { const b = this.behind(), l = this.sel(); if (!b || !l?.text) return 0; return contrast(rgbOf(l.text.color), rgbOf(b)); });
+  pickAt(fx: number, fy: number) {
+    const c = this.cv()?.nativeElement; if (!c) return;
+    const d = c.getContext('2d')!.getImageData(Math.floor(fx * c.width), Math.floor(fy * c.height), 1, 1).data;
+    const col = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+    this.useColour(col);
+    this.mode.set('move');
+  }
+  useColour(col: string) {
+    const l = this.sel(); if (!l) { this.store.notify('Picked ' + col + '. Select a text or badge to use it.'); return; }
+    if (l.kind === 'text') this.sub('text', { color: col, colors: null, gradient: null });
+    else if (l.kind === 'shape') this.sub('shape', { fill: col });
+    else if (l.kind === 'icon') this.sub('icon', { color: col });
+    else if (l.kind === 'stroke') this.sub('stroke', { color: col });
+    else if (l.kind === 'texture') this.sub('texture', { color: col });
+  }
+
+  /* ---- advice */
+  adviceOn = signal(Api.getLS('vedit.thumbAdvice') !== '0');
+  setAdvice(on: boolean) { this.adviceOn.set(on); Api.setLS('vedit.thumbAdvice', on ? '1' : '0'); }
+  advice = computed(() => { this.boxTick(); const t = this.thumb(); if (!t || !this.adviceOn()) return []; try { return thumbAdvice(t); } catch { return []; } });
+  warnCount = computed(() => this.advice().filter((a) => a.level === 'warn').length);
+  showAdvice = signal(false);
+
+  /* ---- preview: how it looks on YouTube and on a phone */
+  previewOpen = signal<'' | 'yt' | 'phone'>('');
+  previewDark = signal(true);
+  previewUrl = signal('');
+  async openPreview(kind: 'yt' | 'phone') {
+    const t = this.thumb(); if (!t) return;
+    await thumbReady(t);
+    const W = 640, H = Math.round((W * t.h) / t.w), c = document.createElement('canvas'); c.width = W; c.height = H;
+    renderThumb(c.getContext('2d')!, t, W, H);
+    this.previewUrl.set(c.toDataURL('image/jpeg', 0.9));
+    this.previewOpen.set(kind);
+    this.queue(); // the editor's boxes were drawn at another size
+  }
+  channel = computed(() => this.store.branding().channelName || this.brand().channel || 'Your channel');
+  songTitle = computed(() => this.fromProject().title || this.store.doc().name || 'Song title');
+  previewLength = computed(() => { const d = this.store.duration(); return d > 0 ? Math.floor(d / 60) + ':' + String(Math.floor(d % 60)).padStart(2, '0') : '4:05'; });
+
+  /* ---- brand kit (kept on this computer, used in every project) */
+  brand = signal<{ font1: string; font2: string; colors: string[]; logo: string; channel: string }>(this.loadBrand());
+  private loadBrand() {
+    const def = { font1: 'Baloo Thambi 2', font2: 'Poppins', colors: ['#ffeb3b', '#e53935', '#ffffff'], logo: '', channel: '' };
+    try { return { ...def, ...JSON.parse(Api.getLS('vedit.thumbBrand') || '{}') }; } catch { return def; }
+  }
+  setBrand(p: Partial<ReturnType<ThumbEditor['loadBrand']>>) { const b = { ...this.brand(), ...p }; this.brand.set(b); Api.setLS('vedit.thumbBrand', JSON.stringify(b)); }
+  setBrandColour(i: number, c: string) { const cs = [...this.brand().colors]; cs[i] = c; this.setBrand({ colors: cs }); }
+  async pickLogo() { const p = await Api.pickImage(); if (p) this.setBrand({ logo: p }); }
+  addLogo() {
+    const b = this.brand(); if (!b.logo) { void this.pickLogo(); return; }
+    const t = this.thumb(), k = t ? t.w / t.h : 16 / 9;
+    this.add(newImage(b.logo, 'Logo', { x: 0.08, y: 0.08 * k, w: 0.1, h: 0.1 * k }));
+  }
+  applyBrand() {
+    const t = this.thumb(); if (!t) return;
+    const b = this.brand();
+    const texts = t.layers.filter((l) => l.kind === 'text').sort((a, c) => (c.text?.size ?? 0) - (a.text?.size ?? 0));
+    this.edit((x) => {
+      x.layers.forEach((l) => {
+        if (l.kind === 'text' && l.text && !/\p{Extended_Pictographic}/u.test(l.text.text)) {
+          const main = l.id === texts[0]?.id;
+          l.text.font = main ? b.font1 : b.font2;
+          if (main) { l.text.color = b.colors[0]; l.text.colors = null; l.text.gradient = null; }
+        }
+        if (l.kind === 'shape' && l.shape?.fill) l.shape.fill = b.colors[1];
+        if (l.kind === 'stroke' && l.stroke) l.stroke.color = b.colors[0];
+      });
+    });
+    this.store.notify('Your fonts and colours are on this design (Ctrl+Z to undo).');
+  }
+
+  /* ---- one design for many songs */
+  batchOpen = signal(false);
+  batchNames = signal('');
+  batchPics = signal<string[]>([]);
+  batchBusy = signal('');
+  async batchPickPics() { const p = (await Api.pickMedia()).filter((x) => /\.(jpe?g|png|webp|bmp)$/i.test(x) || x.startsWith('browser:')); this.batchPics.set(p); }
+  async runBatch() {
+    const t = this.thumb(); if (!t) return;
+    const names = this.batchNames().split('\n').map((x) => x.trim()).filter(Boolean);
+    if (!names.length) { this.store.notify('Type one song name on each line.'); return; }
+    const folder = isTauri() ? await Api.pickFolder() : 'browser:';
+    if (!folder) return;
+    const title = t.layers.filter((l) => l.kind === 'text').sort((a, b) => (b.text?.size ?? 0) - (a.text?.size ?? 0))[0];
+    const bg = t.layers.find((l) => l.kind === 'image');
+    let done = 0;
+    try {
+      for (let i = 0; i < names.length; i++) {
+        this.batchBusy.set(`${i + 1} of ${names.length}`);
+        const c: Thumb = structuredClone(t);
+        const L = title ? c.layers.find((l) => l.id === title.id) : null;
+        if (L?.text) L.text.text = L.text.text === L.text.text.toUpperCase() && /[a-z]/i.test(L.text.text) ? names[i].toUpperCase() : names[i];
+        const pic = this.batchPics()[i];
+        const B = bg && pic ? c.layers.find((l) => l.id === bg.id) : null;
+        if (B?.image) B.image.src = pic;
+        const f = await thumbFile(c, 'jpg');
+        const safe = names[i].replace(/[\\/:*?"<>|]/g, '').slice(0, 80) || 'song ' + (i + 1);
+        await Api.writeImage(folder === 'browser:' ? safe + '.jpg' : folder + (folder.includes('\\') ? '\\' : '/') + safe + ' thumbnail.jpg', f.url);
+        done++;
+      }
+      this.store.notify(`Saved ${done} thumbnail${done === 1 ? '' : 's'}.`);
+      this.batchOpen.set(false);
+    } catch (e) { this.store.notify(`Saved ${done}. Then: ` + (e instanceof Error ? e.message : e), 'error'); }
+    this.batchBusy.set('');
+    this.queue();
+  }
+
+  /* ---- the thumbnail as a still at the start of the video (switch) */
+  intro = computed(() => this.store.doc().thumbIntro ?? null);
+  introBusy = signal(false);
+  async setIntro(on: boolean, sec = this.intro()?.sec ?? 1.5) {
+    const t = this.thumb();
+    const old = this.intro();
+    // take away the old still (its clip and its own track when empty)
+    if (old?.clipId) {
+      this.store.update((d) => {
+        d.clips = d.clips.filter((c) => c.id !== old.clipId);
+        if (old.trackId && !d.clips.some((c) => c.track === old.trackId) && d.tracks.filter((x) => x.kind === 'video').length > 1) d.tracks = d.tracks.filter((x) => x.id !== old.trackId);
+      });
+    }
+    if (!on || !t) { this.store.update((d) => { d.thumbIntro = { on: false, sec, clipId: null, trackId: null }; }); return; }
+    if (!isTauri()) { this.store.notify('The thumbnail at the start works in the V Edit app.'); return; }
+    this.introBusy.set(true);
+    try {
+      const tall = this.store.doc().aspect === '9:16';
+      const use = this.thumbs().find((x) => (x.h > x.w) === tall && x.w !== x.h) ?? t;
+      const f = await thumbFile(use, 'jpg');
+      const path = await Api.writeAsset(f.url, 'jpg');
+      const [m] = await this.store.importPaths([path]);
+      if (!m) throw new Error('the picture could not be added');
+      const tid = 'THUMB';
+      this.store.update((d) => {
+        if (!d.tracks.some((x) => x.id === tid)) d.tracks.unshift({ id: tid, kind: 'video', name: 'Thumbnail', muted: false });
+      });
+      const id = this.store.addToTimeline(m.id, { track: tid, start: 0 });
+      if (id) this.store.setClip(id, { length: sec, region: sec, fadeOut: Math.min(0.4, sec / 3), fit: 'cover' });
+      this.store.update((d) => { d.thumbIntro = { on: true, sec, clipId: id, trackId: tid }; });
+      this.store.notify(`The thumbnail shows for the first ${sec} s (top track "Thumbnail"). Change the design? Switch it off and on to update it.`);
+    } catch (e) { this.store.notify('Could not add the thumbnail: ' + (e instanceof Error ? e.message : e), 'error'); }
+    this.introBusy.set(false);
+  }
+
+  /* ---- best frames of a video */
+  finding = signal('');
+  async findBest() {
+    const m = this.store.media(this.frameMedia() ?? ''); if (!m || m.kind !== 'video') return;
+    const N = Math.min(80, Math.max(24, Math.round(m.duration / 3)));
+    const scored: { t: number; s: number; url: string }[] = [];
+    const c = document.createElement('canvas'); c.width = 160; c.height = 90;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    for (let i = 0; i < N; i++) {
+      this.finding.set(`Looking at frames… ${Math.round((i / N) * 100)}%`);
+      const t = ((i + 0.5) / N) * m.duration;
+      const v = await this.seekVid(m.path, t);
+      try { g.drawImage(v, 0, 0, 160, 90); scored.push({ t, s: frameScore(g.getImageData(0, 0, 160, 90)), url: c.toDataURL('image/jpeg', 0.7) }); } catch { /* not readable */ }
+    }
+    // the 12 best, not too close to each other
+    const gap = m.duration / 30, out: typeof scored = [];
+    for (const f of [...scored].sort((a, b) => b.s - a.s)) { if (f.s <= 0) break; if (out.every((o) => Math.abs(o.t - f.t) > gap)) out.push(f); if (out.length >= 12) break; }
+    out.sort((a, b) => a.t - b.t);
+    this.finding.set('');
+    if (!out.length) { this.store.notify('No sharp, well-lit frames found. Pick one by hand.'); return; }
+    this.strip.set(out.map((f) => ({ t: f.t, url: f.url })));
+    this.frameT.set(out[0].t); void this.previewFrame();
+    this.store.notify(`The ${out.length} sharpest, best-lit frames (no AI). Click one.`);
+  }
+
+  /* ---- a cut-out PNG (made in another app or a website) */
+  async addCutout() {
+    const p = await Api.pickImage(); if (!p) return;
+    this.add(newImage(p, 'Cut-out', { x: 0.72, y: 0.55, w: 0.42, h: 0.9, fx: { shadow: { blur: 0.03, x: 0, y: 0.01, color: 'rgba(0,0,0,.6)' } } }));
+  }
+
+  /* ---- frozen text effect */
+  stillFx = STILL_FX;
+  still(p: Partial<StillFx>, key = '') {
+    const l = this.sel(); if (!l?.text) return;
+    const cur: StillFx = l.text.still ?? { on: true, kind: 'dust', amount: 35, strength: 60, dir: 0 };
+    this.sub('text', { still: { ...cur, ...p } }, key);
+  }
 }

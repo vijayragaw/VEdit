@@ -5,6 +5,7 @@
  */
 import { Effect, defaultEffect, uid } from './models';
 import { Api } from './tauri';
+import { Sprite, TextFx, TextFxKind, drawTextFx } from './textfx';
 
 export type LayerKind = 'image' | 'text' | 'shape' | 'icon' | 'stroke' | 'texture';
 export type Blend = 'normal' | 'multiply' | 'screen' | 'overlay' | 'soft-light' | 'color-dodge' | 'lighten' | 'darken' | 'difference' | 'color';
@@ -52,7 +53,14 @@ export interface TextData {
   align: 'left' | 'center' | 'right';
   decor?: 'none' | 'box' | 'pill' | 'lines';
   decorColor?: string;
+  /** a text effect frozen at one moment (dust blowing away, petals…) */
+  still?: StillFx | null;
 }
+export interface StillFx { on: boolean; kind: TextFxKind; amount: number; strength: number; color?: string | null; dir?: number; flower?: TextFx['flower'] }
+export const STILL_FX: { v: TextFxKind; l: string }[] = [
+  { v: 'dust', l: 'Dust blowing away' }, { v: 'sand', l: 'Sand falling' }, { v: 'ash', l: 'Ash rising' }, { v: 'petals', l: 'Petals' },
+  { v: 'leaves', l: 'Leaves' }, { v: 'sparkles', l: 'Sparkles' }, { v: 'smoke', l: 'Smoke' }, { v: 'fire', l: 'Fire edge' }, { v: 'shatter', l: 'Shatter' }, { v: 'ink', l: 'Ink' },
+];
 export interface ShapeData {
   shape: 'rect' | 'pill' | 'circle' | 'arrow' | 'line' | 'banner' | 'star' | 'burst';
   fill: string | null;
@@ -192,7 +200,7 @@ const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const canvas = (w: number, h: number) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
 
 /* ------------------------------ drawing ------------------------------ */
-export interface Box { x: number; y: number; w: number; h: number; rot: number }
+export interface Box { x: number; y: number; w: number; h: number; rot: number; rw?: number; rh?: number }
 /** where each layer was drawn last (for clicking and handles), in thumbnail pixels */
 export const lastBoxes = new Map<string, Box>();
 
@@ -230,7 +238,7 @@ function drawLayer(ctx: CanvasRenderingContext2D, L: Layer, W: number, H: number
   const art = content(L, W, H, bw, bh);
   if (!art) return;
   const aw = art.width, ah = art.height;
-  lastBoxes.set(L.id, { x: cx - art.boxW / 2, y: cy - art.boxH / 2, w: art.boxW, h: art.boxH, rot: L.rot });
+  lastBoxes.set(L.id, { x: cx - art.boxW / 2, y: cy - art.boxH / 2, w: art.boxW, h: art.boxH, rot: L.rot, rw: W, rh: H });
   const fx = L.fx ?? {};
   const c = canvas(aw + pad * 2, ah + pad * 2), g = c.getContext('2d')!;
   // glow, shadow and outline go under the content
@@ -439,6 +447,16 @@ function textArt(L: Layer, W: number, H: number): Art | null {
       x += ln.ws[i];
     });
   });
+  const st = t.still;
+  if (st?.on && st.amount > 0) {
+    // the effect needs room around the text for the flying pieces
+    const pad = Math.ceil(fs * 2.5);
+    const big = canvas(c.width + pad * 2, c.height + pad * 2), bg = big.getContext('2d')!;
+    const S: Sprite = { c, x: pad, y: pad, w: c.width, h: c.height, fs, lines: lines.map((ln, li) => ({ y: m + padY + lh * li + lh / 2, x0: m + padX + (t.align === 'left' ? 0 : t.align === 'right' ? tw - ln.w : (tw - ln.w) / 2), w: ln.w })) };
+    const fx: TextFx = { kind: st.kind, dur: 1, strength: st.strength, color: st.color ?? null, dir: st.dir ?? 0, flower: st.flower ?? 'rose', on: true };
+    try { bg.save(); drawTextFx(bg, S, fx, Math.min(0.95, st.amount / 100), true, L.id, W, H, 0); bg.restore(); } catch { bg.drawImage(c, pad, pad); }
+    return { c: big, width: big.width, height: big.height, boxW: cw, boxH: ch, ox: 0, oy: 0 };
+  }
   return { c, width: cw, height: ch, boxW: cw, boxH: ch, ox: 0, oy: 0 };
 }
 
@@ -653,4 +671,167 @@ export const THUMB_TEMPLATES: { id: string; name: string; make: (s: ThumbStart, 
 ];
 function tpl(w: number, h: number, bg: string, layers: Layer[]): Thumb {
   const t = newThumb('Thumbnail', w, h); t.bg = bg; t.layers = layers.filter((l) => !(l.kind === 'text' && !l.text!.text.trim())); return t;
+}
+
+/* ------------------------------ another size (Shorts from a YouTube design) ------------------------------ */
+/** The same design at a new size: everything keeps its shape and is scaled to fit; full-size backgrounds fill. */
+export function adaptThumb(t: Thumb, W: number, H: number): Thumb {
+  const c: Thumb = structuredClone(t);
+  const k = Math.min(W / t.w, H / t.h); // how much each pixel grows
+  const kx = (t.w * k) / W, ky = (t.h * k) / H; // the old picture inside the new one, as parts
+  const fullH = (v: number) => (v * t.h * k) / H; // sizes measured in "parts of the height"
+  c.w = W; c.h = H;
+  for (const L of c.layers) {
+    const full = L.w >= 0.97 && L.h >= 0.97 && Math.abs(L.x - 0.5) < 0.03 && Math.abs(L.y - 0.5) < 0.03;
+    if (L.kind === 'stroke' && L.stroke) {
+      L.stroke.pts = L.stroke.pts.map(([x, y]) => [+(0.5 + (x - 0.5) * kx).toFixed(4), +(0.5 + (y - 0.5) * ky).toFixed(4)]);
+      L.stroke.w = fullH(L.stroke.w);
+    } else if (!full) {
+      L.x = 0.5 + (L.x - 0.5) * kx; L.y = 0.5 + (L.y - 0.5) * ky;
+      L.w *= kx; L.h *= ky;
+    }
+    if (L.text) L.text.size = fullH(L.text.size);
+    if (L.shape) L.shape.strokeW = fullH(L.shape.strokeW);
+    if (L.image?.sticker) L.image.sticker.w = fullH(L.image.sticker.w);
+    const f = L.fx;
+    if (f?.outline) f.outline.w = fullH(f.outline.w);
+    if (f?.shadow) { f.shadow.blur = fullH(f.shadow.blur); f.shadow.x = fullH(f.shadow.x); f.shadow.y = fullH(f.shadow.y); }
+    if (f?.glow) f.glow.blur = fullH(f.glow.blur);
+  }
+  return c;
+}
+
+/* ------------------------------ colours and contrast ------------------------------ */
+export const hex = (r: number, g: number, b: number) => '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
+export function rgbOf(c: string): [number, number, number] {
+  const m = /^#?([0-9a-f]{6})/i.exec(c.trim());
+  if (m) { const n = parseInt(m[1], 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  const r = /rgba?\(([^)]+)\)/.exec(c); if (r) { const p = r[1].split(',').map((x) => parseFloat(x)); return [p[0] || 0, p[1] || 0, p[2] || 0]; }
+  return [255, 255, 255];
+}
+const lin = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+export const luminance = ([r, g, b]: [number, number, number]) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+/** 1 (same) … 21 (black on white). Text wants 3 or more on a thumbnail, 4.5 is safe. */
+export function contrast(a: [number, number, number], b: [number, number, number]) { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+
+/** the thumbnail drawn small, without some layers */
+function small(t: Thumb, skip: (L: Layer) => boolean, W = 192): ImageData {
+  const H = Math.max(1, Math.round((W * t.h) / t.w));
+  const c = canvas(W, H), g = c.getContext('2d', { willReadFrequently: true })!;
+  const keep = new Map(lastBoxes);
+  renderThumb(g, { ...t, layers: t.layers.map((L) => (skip(L) ? { ...L, hidden: true } : L)) }, W, H);
+  lastBoxes.clear(); keep.forEach((v, k) => lastBoxes.set(k, v));
+  return g.getImageData(0, 0, W, H);
+}
+/** the main colours of the picture (without text), darkest first */
+export function pictureColours(t: Thumb, n = 6): string[] {
+  const d = small(t, (L) => L.kind === 'text' || L.kind === 'shape' || L.kind === 'icon', 96).data;
+  const px: [number, number, number][] = [];
+  for (let i = 0; i < d.length; i += 4 * 3) px.push([d[i], d[i + 1], d[i + 2]]);
+  // k-means, started from evenly spread pixels
+  let cs = Array.from({ length: n }, (_, i) => px[Math.floor(((i + 0.5) / n) * px.length)] ?? [0, 0, 0]);
+  for (let it = 0; it < 8; it++) {
+    const sum = cs.map(() => [0, 0, 0, 0]);
+    for (const p of px) {
+      let bi = 0, bd = 1e12;
+      cs.forEach((c, i) => { const dd = (c[0] - p[0]) ** 2 + (c[1] - p[1]) ** 2 + (c[2] - p[2]) ** 2; if (dd < bd) { bd = dd; bi = i; } });
+      const s = sum[bi]; s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3]++;
+    }
+    cs = sum.map((s, i) => (s[3] ? [s[0] / s[3], s[1] / s[3], s[2] / s[3]] : cs[i])) as [number, number, number][];
+  }
+  const out = [...new Set(cs.map((c) => hex(...c)))];
+  return out.sort((a, b) => luminance(rgbOf(a)) - luminance(rgbOf(b)));
+}
+/** colours that stand out on a background: white, black, its opposite and bright yellow / red, best first */
+export function colourSet(bgc: string): string[] {
+  const [r, g, b] = rgbOf(bgc);
+  const opp = hex(255 - r, 255 - g, 255 - b);
+  // the same hue made bright or dark
+  const mx = Math.max(r, g, b, 1);
+  const bright = hex((r / mx) * 255, (g / mx) * 255, (b / mx) * 255);
+  const all = ['#ffffff', '#ffeb3b', '#000000', '#ff1744', '#00e5ff', opp, bright, '#ff9100'];
+  return [...new Set(all)].sort((a, c) => contrast(rgbOf(c), [r, g, b]) - contrast(rgbOf(a), [r, g, b])).slice(0, 6);
+}
+/** average colour behind a layer (that layer and the ones above it left out) */
+export function colourBehind(t: Thumb, id: string): string {
+  const i = t.layers.findIndex((L) => L.id === id), L = t.layers[i]; if (!L) return '#000000';
+  const W = 192, H = Math.round((W * t.h) / t.w);
+  const b = lastBoxes.get(id);
+  const d = small(t, (x) => t.layers.indexOf(x) >= i, W);
+  // the layer's box, scaled from the last drawing (it is always drawn at some size: use parts)
+  let x0 = (L.x - L.w / 2) * W, y0 = (L.y - L.h / 2) * H, x1 = (L.x + L.w / 2) * W, y1 = (L.y + L.h / 2) * H;
+  if (b?.rw && b.rh) { x0 = (b.x / b.rw) * W; y0 = (b.y / b.rh) * H; x1 = ((b.x + b.w) / b.rw) * W; y1 = ((b.y + b.h) / b.rh) * H; }
+  let r = 0, g = 0, bl = 0, n = 0;
+  for (let y = Math.max(0, Math.floor(y0)); y < Math.min(H, Math.ceil(y1)); y++)
+    for (let x = Math.max(0, Math.floor(x0)); x < Math.min(W, Math.ceil(x1)); x++) { const k = (y * W + x) * 4; r += d.data[k]; g += d.data[k + 1]; bl += d.data[k + 2]; n++; }
+  return n ? hex(r / n, g / n, bl / n) : '#000000';
+}
+
+/* ------------------------------ advice (from studies of what gets clicked) ------------------------------ */
+export interface Advice { level: 'warn' | 'tip'; text: string; layer?: string }
+export function thumbAdvice(t: Thumb): Advice[] {
+  const out: Advice[] = [];
+  const vis = t.layers.filter((L) => !L.hidden);
+  const texts = vis.filter((L) => L.kind === 'text' && L.text && L.text.text.trim());
+  const words = texts.reduce((n, L) => n + L.text!.text.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length, 0);
+  if (words > 5) out.push({ level: 'warn', text: `${words} words. Thumbnails that get clicked usually have 4–5 words or fewer. The title is under the picture anyway.` });
+  if (!texts.length) out.push({ level: 'tip', text: 'No text. A few big words (the song name or a feeling) help people decide.' });
+  // seen small: YouTube's smallest thumbnail is about 168 px wide
+  for (const L of texts) {
+    const px = L.text!.size * 94; // 168×94
+    if (px < 9 && t.w > t.h) out.push({ level: 'warn', text: `"${L.name}" is hard to read when small (phones, the side list). Make it bigger.`, layer: L.id });
+    try {
+      const c = contrast(rgbOf(L.text!.color), rgbOf(colourBehind(t, L.id)));
+      const strongEdge = (L.fx?.outline?.w ?? 0) * t.h >= 3 || (L.text!.decor && L.text!.decor !== 'none' && L.text!.decor !== 'lines');
+      if (c < 3 && !strongEdge) out.push({ level: 'warn', text: `"${L.name}" does not stand out from what is behind it (contrast ${c.toFixed(1)}). Try a colour from the list, an outline or a box.`, layer: L.id });
+    } catch { /* not drawn yet */ }
+  }
+  // the bottom-right corner is covered by the video length
+  for (const L of vis) {
+    if (L.kind === 'texture' || L.kind === 'stroke') continue;
+    const full = L.w >= 0.97 && L.h >= 0.97;
+    if (full) continue;
+    const b = lastBoxes.get(L.id), ok = !!(b?.rw && b.rh);
+    const x1 = ok ? (b!.x + b!.w) / b!.rw! : L.x + L.w / 2, y1 = ok ? (b!.y + b!.h) / b!.rh! : L.y + L.h / 2;
+    const x0 = ok ? b!.x / b!.rw! : L.x - L.w / 2, y0 = ok ? b!.y / b!.rh! : L.y - L.h / 2;
+    if ((L.kind === 'text' || L.kind === 'shape' || L.kind === 'icon' || L.kind === 'image') && (x0 < -0.01 || x1 > 1.01 || y0 < -0.01 || (y1 > 1.01 && L.kind !== 'image'))) {
+      if (L.kind !== 'image' || L.image?.cut?.on || L.image?.sticker) out.push({ level: 'warn', text: `"${L.name}" goes past the edge and is cut off. Make it smaller or move it in.`, layer: L.id });
+    }
+    if ((L.kind === 'text' || L.kind === 'shape' || L.kind === 'icon') && x1 > 0.84 && y1 > 0.86 && x0 < 0.98 && y0 < 0.97 && t.w > t.h) {
+      out.push({ level: 'warn', text: `"${L.name}" reaches the bottom-right corner, where YouTube shows the video length.`, layer: L.id });
+    }
+  }
+  // a person or subject that fills at least a third of the height gets more attention
+  const pics = vis.filter((L) => L.kind === 'image' && !(L.w >= 0.97 && L.h >= 0.97));
+  const cut = pics.filter((L) => L.image?.cut?.on || L.image?.sticker);
+  const subj = cut.length ? cut : pics;
+  if (subj.length && Math.max(...subj.map((L) => L.h)) < 0.34) out.push({ level: 'tip', text: 'The person or main picture is small. Faces that fill a third of the height or more draw the eye.', layer: subj[0].id });
+  if (!pics.length && !vis.some((L) => L.kind === 'image')) out.push({ level: 'tip', text: 'No picture yet. A face showing a feeling (from a frame of the video) works best for songs.' });
+  const n = vis.length;
+  if (n > 12) out.push({ level: 'tip', text: `${n} layers are showing. Busy thumbnails are hard to read when small; try hiding a few.` });
+  return out;
+}
+
+/* ------------------------------ the best frames of a video (no AI: sharp, well lit, colourful) ------------------------------ */
+export function frameScore(d: ImageData): number {
+  const { data, width: W, height: H } = d;
+  const gray = new Float32Array(W * H);
+  let sum = 0, rg = 0, yb = 0, rg2 = 0, yb2 = 0;
+  for (let i = 0, k = 0; i < data.length; i += 4, k++) {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    const y = 0.299 * r + 0.587 * g + 0.114 * b; gray[k] = y; sum += y;
+    const a = r - g, c = 0.5 * (r + g) - b; rg += a; yb += c; rg2 += a * a; yb2 += c * c;
+  }
+  const n = W * H, mean = sum / n;
+  // sharpness: how much the picture changes from pixel to pixel (Laplacian)
+  let lap = 0, lap2 = 0, m = 0;
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const k = y * W + x, v = 4 * gray[k] - gray[k - 1] - gray[k + 1] - gray[k - W] - gray[k + W];
+    lap += v; lap2 += v * v; m++;
+  }
+  const sharp = Math.sqrt(Math.max(0, lap2 / m - (lap / m) ** 2));
+  const colour = Math.sqrt(Math.max(0, rg2 / n - (rg / n) ** 2) + Math.max(0, yb2 / n - (yb / n) ** 2)) + 0.3 * Math.hypot(rg / n, yb / n);
+  const light = 1 - Math.min(1, Math.abs(mean - 125) / 125); // not too dark, not washed out
+  if (mean < 28 || mean > 235) return 0; // black or white frames (fades)
+  return Math.min(1, sharp / 30) * 0.5 + Math.min(1, colour / 80) * 0.25 + light * 0.25;
 }

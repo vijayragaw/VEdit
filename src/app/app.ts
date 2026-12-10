@@ -22,6 +22,7 @@ import { Tooltip } from './ui/tooltip';
 import { SettingsDialog } from './panels/settings-dialog';
 import { Settings, keyName } from './core/settings';
 import { Transform } from './core/transform';
+import { Updater } from './core/updater';
 
 type Page = 'media' | 'lyrics' | 'edit' | 'colour' | 'audio' | 'thumb' | 'export';
 type LeftTab = 'media' | 'text' | 'stickers' | 'lyrics' | 'filters' | 'transitions' | 'effects' | 'shorts' | 'templates';
@@ -107,7 +108,9 @@ export class App implements OnInit {
     if (s.hasRecovery) this.recovery.set({ at: s.savedAt });
     await Api.onFileDrop((paths) => this.dropFiles(paths));
     await Api.onCloseRequested(() => this.confirmClose());
+    this.updater.init();
   }
+  updater = inject(Updater);
 
   private async dropFiles(paths: string[]) {
     this.dropping.set(false);

@@ -313,6 +313,8 @@ fn queue_clear_finished(app: AppHandle, queue: State<'_, Arc<Queue>>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let q = Queue::new(cache_dir(app.handle()).join("render"));
             app.manage(q);

@@ -214,6 +214,8 @@ export interface Project {
   hidden?: string[];
   /** thumbnails (Thumbnail page); up to 3 versions for YouTube's Test & compare */
   thumbs?: Thumb[];
+  /** the thumbnail shown as a still for the first seconds of the video (a clip on its own top track) */
+  thumbIntro?: { on: boolean; sec: number; clipId: string | null; trackId: string | null } | null;
   /** saved timeline views (which rows are folded) */
   views?: { name: string; hidden: string[] }[];
 }

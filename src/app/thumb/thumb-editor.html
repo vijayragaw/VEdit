@@ -38,6 +38,7 @@
           <div class="sec">Pictures</div>
           <div class="grid2">
             <button type="button" (click)="addPicture()">+ Picture file…</button>
+            <button type="button" (click)="addCutout()" title="A PNG with the background already removed (from another app or website)">+ Cut-out PNG…</button>
           </div>
           @if (media().length) {
             <div class="mute small" style="margin:6px 0 4px">From this project (videos: pick a frame)</div>
@@ -50,7 +51,8 @@
           }
           @if (frameMedia() && store.media(frameMedia()!)?.kind === 'video') {
             <div class="frames">
-              <div class="mute small">Click a frame, or use the arrows for the exact one</div>
+              <div class="row"><span class="mute small" style="flex:1">Click a frame, or use the arrows for the exact one</span>
+                <button type="button" class="sm" (click)="findBest()" [disabled]="!!finding()" title="Looks at many frames and keeps the sharpest, best-lit, most colourful ones. No AI.">{{ finding() || '★ Find best frames' }}</button></div>
               <div class="strip">@for (f of strip(); track f.t) { <img [src]="f.url" [class.on]="Math.abs(f.t - frameT()) < 0.01" (click)="frameT.set(f.t); previewFrame()" alt="" draggable="false" [title]="clock(f.t)" /> }</div>
               @if (framePreview()) { <img class="big" [src]="framePreview()" alt="" /> }
               <div class="row">
@@ -104,7 +106,20 @@
           <div class="tpls">
             @for (t of myThumbs(); track t.id) { <button type="button" class="tpl" (click)="useMine(t.id)"><span>{{ t.fav ? '★ ' : '' }}{{ t.name }}</span></button> }
           </div>
-          <p class="mute small">Designs use the project's name and its first picture; every layer can be changed.</p>
+          <p class="mute small">Designs use the song name and credits from the intro card (or the project name) and the first picture; every layer can be changed.</p>
+          <button type="button" class="sm" (click)="fillFromProject()" [disabled]="!thumb()" title="Song name into the biggest text, credits into the credits text">Fill song details from the project</button>
+          <div class="sec">Brand kit (every project)</div>
+          <ve-font-picker [value]="brand().font1" label="Title font" (changed)="setBrand({ font1: $event })" />
+          <ve-font-picker [value]="brand().font2" label="Small text" (changed)="setBrand({ font2: $event })" />
+          <div class="field"><label>Colours</label><div class="row">@for (c of brand().colors; track $index) { <input type="color" [value]="c" (change)="setBrandColour($index, $any($event.target).value)" [attr.aria-label]="'Brand colour ' + ($index + 1)" /> }</div></div>
+          <div class="field"><label>Channel</label><input [value]="brand().channel" (change)="setBrand({ channel: $any($event.target).value })" placeholder="Used in the YouTube preview" aria-label="Channel name" /></div>
+          <div class="row">
+            <button type="button" class="sm" (click)="pickLogo()">{{ brand().logo ? 'Change logo…' : 'Pick logo…' }}</button>
+            <button type="button" class="sm" (click)="addLogo()" [disabled]="!brand().logo">+ Add logo</button>
+            <button type="button" class="sm" (click)="applyBrand()" [disabled]="!thumb()">Use on this design</button>
+          </div>
+          <div class="sec">Many songs</div>
+          <button type="button" class="sm" (click)="batchOpen.set(true)" [disabled]="!thumb()">One design for many songs…</button>
         }
       }
     </div>
@@ -129,6 +144,14 @@
       <button type="button" class="pri" [disabled]="!thumb() || saving()" (click)="exportFile('jpg')" title="JPG under YouTube's 2 MB limit">{{ saving() ? 'Saving…' : 'Save JPG' }}</button>
       <button type="button" class="sm" [disabled]="!thumb() || saving()" (click)="exportFile('png')">PNG</button>
       @if (thumbs().length > 1) { <button type="button" class="sm" [disabled]="saving()" (click)="exportFile('jpg', true)" title="Save every version (for YouTube Test & compare)">Save all {{ thumbs().length }}</button> }
+      @if (thumb()) {
+        <span class="bar2">
+          <button type="button" class="sm" (click)="makeShorts()" title="The same design as a new 1080×1920 version">Shorts version</button>
+          <button type="button" class="sm" (click)="openPreview('yt')" title="How it looks among other videos">YouTube view</button>
+          <button type="button" class="sm" (click)="openPreview('phone')" title="How it looks on a phone">Phone view</button>
+          @if (adviceOn()) { <button type="button" class="sm adv" [class.warn]="warnCount() > 0" (click)="selId.set(null)" title="Tips from studies of thumbnails that get clicked">Advice {{ advice().length ? '(' + advice().length + ')' : '✓' }}</button> }
+        </span>
+      }
     </div>
     <div class="stage" #stage (contextmenu)="canvasMenu($event)">
       <canvas #cv [style.left.px]="view().x" [style.top.px]="view().y" [style.width.px]="view().w" [style.height.px]="view().h" [class.paint]="mode() !== 'move'" (pointerdown)="down($event)"></canvas>
@@ -182,6 +205,28 @@
             <div class="field"><label>Behind</label><div class="seg">
               @for (d of [['none', 'Nothing'], ['box', 'Box'], ['pill', 'Pill'], ['lines', 'Side lines']]; track d[0]) { <button type="button" [class.on]="(l.text!.decor ?? 'none') === d[0]" (click)="sub('text', { decor: $any(d[0]) })">{{ d[1] }}</button> }</div></div>
             @if ((l.text!.decor ?? 'none') !== 'none') { <div class="field"><label>Its colour</label><input type="color" [value]="(l.text!.decorColor ?? '#e53935').slice(0, 7)" (input)="sub('text', { decorColor: $any($event.target).value }, 'tdc')" aria-label="Box colour" /></div> }
+            <div class="sec">Colours that stand out</div>
+            @if (behind(); as b) {
+              <div class="row contrast" [class.bad]="contrastNow() < 3" [class.ok]="contrastNow() >= 4.5">
+                <span class="sw" [style.background]="b" title="The colour behind this text"></span>
+                <span>Contrast {{ contrastNow().toFixed(1) }} · {{ contrastNow() >= 4.5 ? 'easy to read' : contrastNow() >= 3 ? 'OK' : 'hard to read' }}</span>
+              </div>
+              <div class="sws">@for (c of suggest(); track c) { <button type="button" class="swb" [style.background]="c" (click)="useColour(c)" [title]="'Use ' + c"></button> }</div>
+            }
+            <div class="row">
+              <button type="button" class="sm" (click)="readColours()">Colours from the picture</button>
+              <button type="button" class="sm" [class.on]="mode() === 'pick'" (click)="mode.set(mode() === 'pick' ? 'move' : 'pick')" title="Click anywhere on the thumbnail to take that colour">💧 Pick</button>
+            </div>
+            @if (colours().length) { <div class="sws">@for (c of colours(); track c) { <button type="button" class="swb" [style.background]="c" (click)="useColour(c)" [title]="'Use ' + c"></button> }</div> }
+            <div class="sec">Frozen effect</div>
+            <label class="chk"><input type="checkbox" [checked]="!!l.text!.still?.on" (change)="still({ on: $any($event.target).checked })" /> Text effect, stopped at one moment</label>
+            @if (l.text!.still?.on) {
+              <div class="field"><label>Effect</label><select (change)="still({ kind: $any($event.target).value })" aria-label="Frozen effect">@for (f of stillFx; track f.v) { <option [value]="f.v" [selected]="l.text!.still!.kind === f.v">{{ f.l }}</option> }</select></div>
+              @if (l.text!.still!.kind === 'petals') { <div class="field"><label>Flower</label><select (change)="still({ flower: $any($event.target).value })" aria-label="Flower">@for (f of [['rose', 'Rose'], ['jasmine', 'Jasmine'], ['sakura', 'Cherry blossom'], ['lotus', 'Lotus']]; track f[0]) { <option [value]="f[0]" [selected]="(l.text!.still!.flower ?? 'rose') === f[0]">{{ f[1] }}</option> }</select></div> }
+              <div class="field"><ve-slider label="How far" [value]="l.text!.still!.amount" [min]="5" [max]="90" [def]="35" unit="%" (changed)="still({ amount: $event }, 'sa')" /></div>
+              <div class="field"><ve-slider label="Strength" [value]="l.text!.still!.strength" [min]="5" [max]="100" [def]="60" (changed)="still({ strength: $event }, 'ss')" /></div>
+              <div class="field"><ve-slider label="Direction" [value]="l.text!.still!.dir ?? 0" [min]="-180" [max]="180" [def]="0" unit="°" (changed)="still({ dir: $event }, 'sd')" /></div>
+            }
           }
           @case ('image') {
             @let im = l.image!;
@@ -248,6 +293,7 @@
             <div class="field"><label>Text</label><input [value]="s.text ?? ''" (input)="sub('shape', { text: $any($event.target).value }, 'stx')" aria-label="Badge text" /></div>
             <div class="field"><label>2nd line</label><input [value]="s.text2 ?? ''" (input)="sub('shape', { text2: $any($event.target).value || undefined }, 'stx2')" aria-label="Second line" /></div>
             <div class="field"><label>Text colour</label><input type="color" [value]="s.textColor ?? '#111111'" (input)="sub('shape', { textColor: $any($event.target).value }, 'stc')" aria-label="Text colour" /></div>
+            <div class="row"><button type="button" class="sm" [class.on]="mode() === 'pick'" (click)="mode.set(mode() === 'pick' ? 'move' : 'pick')" title="Click the thumbnail to take a colour for the fill">💧 Pick fill colour</button></div>
           }
           @case ('icon') {
             <div class="field"><label>Colour</label><input type="color" [value]="l.icon!.color" (input)="sub('icon', { color: $any($event.target).value }, 'ic')" aria-label="Icon colour" /></div>
@@ -298,7 +344,60 @@
     } @else {
       <div class="head"><b>Thumbnail</b></div>
       <div class="scroll"><p class="mute small">Click a layer on the picture or in the list to change it. Drag to move, the corner to resize, the top dot to turn. Alt turns snapping off. Ctrl+D duplicates, Delete removes, arrows nudge.</p>
-        <p class="mute small">The box in the bottom-right corner shows where YouTube puts the video length.</p></div>
+        <p class="mute small">The box in the bottom-right corner shows where YouTube puts the video length.</p>
+        <div class="sec">Advice</div>
+        <label class="chk"><input type="checkbox" [checked]="adviceOn()" (change)="setAdvice($any($event.target).checked)" /> Show advice (from studies of thumbnails that get clicked)</label>
+        @if (adviceOn() && thumb()) {
+          @for (a of advice(); track $index) {
+            <button type="button" class="advi" [class.warn]="a.level === 'warn'" (click)="a.layer && selId.set(a.layer)" [disabled]="!a.layer">{{ a.level === 'warn' ? '⚠' : '💡' }} {{ a.text }}</button>
+          } @empty { <p class="small okt">✓ Looks good: few words, readable when small, nothing in the corner.</p> }
+        }
+        <div class="sec">At the start of the video</div>
+        <label class="chk" title="YouTube shows a random early frame before your thumbnail loads in some places; a still at the start also helps Shorts and WhatsApp"><input type="checkbox" [checked]="!!intro()?.on" [disabled]="introBusy() || !thumb()" (change)="setIntro($any($event.target).checked)" /> Show the thumbnail for the first seconds</label>
+        @if (intro()?.on) {
+          <div class="field"><ve-slider label="Seconds" [value]="(intro()?.sec ?? 1.5) * 10" [min]="5" [max]="30" [def]="15" (changed)="setIntro(true, $event / 10)" /></div>
+          <p class="mute small">It is a clip on the top track "Thumbnail". Changed the design? Switch this off and on.</p>
+        }
+      </div>
     }
   </aside>
+
+  @if (previewOpen(); as pv) {
+    <div class="pvmask" (pointerdown)="$event.target === $event.currentTarget && previewOpen.set('')">
+      <div class="pv" [class.dark]="previewDark()" [class.phone]="pv === 'phone'">
+        <div class="pvbar"><b>{{ pv === 'yt' ? 'YouTube view' : 'Phone view' }}</b><span class="sp"></span>
+          <button type="button" class="sm" (click)="previewDark.set(!previewDark())">{{ previewDark() ? 'Light' : 'Dark' }}</button>
+          <button type="button" class="sm" (click)="previewOpen.set('')">Close</button></div>
+        @if (pv === 'yt') {
+          <div class="ytgrid">
+            @for (k of [0, 1, 2]; track k) {
+              <div class="card">
+                <div class="th">@if (k === 1) { <img [src]="previewUrl()" alt="" /> } @else { <div class="ph"></div> }<span class="len">{{ k === 1 ? previewLength() : '3:4' + k }}</span></div>
+                <div class="meta"><i class="av"></i><div><div class="ttl">{{ k === 1 ? songTitle() + ' | Lyric Video' : (k ? 'Another song title' : 'Some other video') }}</div><div class="ch">{{ k === 1 ? channel() : 'Other channel' }} · 1.2K views · 1 day ago</div></div></div>
+              </div>
+            }
+          </div>
+          <div class="side"><div class="sth"><img [src]="previewUrl()" alt="" /><span class="len">{{ previewLength() }}</span></div><div><div class="ttl">{{ songTitle() }}</div><div class="ch">{{ channel() }}</div></div></div>
+          <p class="mute small">Middle: the home page size. Below: the small size in the list next to a video. Can you still read it?</p>
+        } @else {
+          <div class="phonef"><div class="scr">
+            <div class="pth"><img [src]="previewUrl()" alt="" /><span class="len">{{ previewLength() }}</span></div>
+            <div class="meta"><i class="av"></i><div><div class="ttl">{{ songTitle() }}</div><div class="ch">{{ channel() }} · 1.2K views</div></div></div>
+            <div class="pth"><div class="ph"></div></div>
+          </div></div>
+        }
+      </div>
+    </div>
+  }
+  @if (batchOpen()) {
+    <div class="pvmask" (pointerdown)="$event.target === $event.currentTarget && !batchBusy() && batchOpen.set(false)">
+      <div class="pv batch">
+        <div class="pvbar"><b>One design for many songs</b><span class="sp"></span><button type="button" class="sm" (click)="batchOpen.set(false)" [disabled]="!!batchBusy()">Close</button></div>
+        <p class="small">The biggest text gets each song name. Pictures (optional) replace the first picture, in the same order.</p>
+        <textarea rows="8" [value]="batchNames()" (input)="batchNames.set($any($event.target).value)" placeholder="One song name on each line" aria-label="Song names"></textarea>
+        <div class="row"><button type="button" class="sm" (click)="batchPickPics()">Pictures…</button><span class="mute small">{{ batchPics().length ? batchPics().length + ' pictures' : 'No pictures: the design\'s own picture is kept' }}</span></div>
+        <div class="row end"><span class="sp"></span><button type="button" class="pri" (click)="runBatch()" [disabled]="!!batchBusy()">{{ batchBusy() ? 'Saving ' + batchBusy() + '…' : 'Pick a folder and save JPGs' }}</button></div>
+      </div>
+    </div>
+  }
 </div>

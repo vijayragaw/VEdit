@@ -112,7 +112,7 @@ import { Api, JobView } from '../core/tauri';
       @if (j.status === 'running' || j.status === 'queued') {
         <div class="bar"><i [style.width.%]="j.progress"></i></div>
         <div class="r2"><span class="mute small">{{ j.status === 'queued' ? 'Waiting…' : j.progress.toFixed(0) + '%' }}</span>
-          <button class="sm danger" (click)="api.queueCancel(j.id)">Cancel</button></div>
+          <button class="sm danger" (click)="cancelJob(j)">Cancel</button></div>
       }
       @if (j.status === 'done') {
         <div class="r2"><span class="mute small nm" [title]="j.output">{{ j.output }}</span><button class="sm" (click)="api.reveal(j.output)">Show in folder</button><button class="sm ghost" (click)="api.queueRemove(j.id)" aria-label="Remove from list">×</button></div>
@@ -162,6 +162,10 @@ export class ExportPanel {
   bitrates = [2.5, 4, 6, 8, 12, 16, 25, 40];
   presetDesc = computed(() => EXPORT_PRESETS.find((p) => p.id === this.ex.presetNow())?.d ?? '');
   mbPerMin(b: number) { return Math.round(((b + 0.192) * 60) / 8); }
+  async cancelJob(j: JobView) {
+    if (!(await this.store.warn.confirm('warnCancelJob', `Cancel "${j.name}"?`, j.status === 'running' ? 'The render stops and the half-made file is removed.' : 'It is taken out of the queue.', 'Cancel render'))) return;
+    await Api.queueCancel(j.id);
+  }
   exportAllShorts() { this.ex.exportShorts(this.store.doc().shorts.map((x) => x.id)); }
   clock(sec: number) { if (sec < 0) return '…'; const m = Math.floor(sec / 60), x = Math.floor(sec % 60); return m + ':' + String(x).padStart(2, '0'); }
   pickedList = () => this.store.doc().shorts.filter((x) => this.picked().has(x.id)).map((x) => x.id);

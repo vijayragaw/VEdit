@@ -25,7 +25,29 @@ export const FLAG_DEFAULTS = {
   proxy: false, // smooth preview copies for big videos
   pages: true, // pages like DaVinci Resolve (off = Simple: one page)
   autoUpdate: true, // check GitHub for a new version when V Edit starts
+  splash: true, // loading card while V Edit opens
+  nameAsk: true, // ask for a name before export and close when the project is Untitled
+  authorMeta: true, // write the author's name into exported videos
+  // warnings (2.4.1)
+  warnClose: true, warnOpen: true, warnRecovery: true, warnDeleteMany: true, warnDeleteEvery: false, warnRipple: true,
+  warnShort: true, warnLyrics: true, warnMarkers: true, warnLayer: true, warnCancelJob: true, warnDiscard: true, warnAspect: true,
 };
+/** the warnings shown in Settings › Warnings */
+export const WARNINGS: { k: keyof typeof FLAG_DEFAULTS; l: string; d: string }[] = [
+  { k: 'warnClose', l: 'Closing V Edit', d: 'Asks every time, even when everything is saved.' },
+  { k: 'warnOpen', l: 'Opening another project or starting a new one', d: 'Asks even when the current project is saved.' },
+  { k: 'warnRecovery', l: 'Throwing away recovered work', d: '"Start fresh" on the recovery message deletes the backup for good.' },
+  { k: 'warnDeleteMany', l: 'Deleting several things at once', d: 'Clips, texts, lyric lines or effects picked together.' },
+  { k: 'warnDeleteEvery', l: 'Every delete, even one thing', d: 'Off: one thing goes at once (Ctrl+Z brings it back).' },
+  { k: 'warnRipple', l: 'Ripple delete', d: 'Everything after the deleted part moves left.' },
+  { k: 'warnShort', l: 'Removing a Short', d: '' },
+  { k: 'warnLyrics', l: 'Clearing lyrics or a lyric line with word timings', d: '' },
+  { k: 'warnMarkers', l: 'Deleting all markers', d: '' },
+  { k: 'warnLayer', l: 'Deleting a thumbnail layer', d: '' },
+  { k: 'warnCancelJob', l: 'Cancelling one render', d: 'The half-made file is removed.' },
+  { k: 'warnDiscard', l: 'Closing a window with typed changes', d: 'For example the "one design for many songs" list.' },
+  { k: 'warnAspect', l: 'Changing the project shape', d: 'Text and pictures move to fit the new shape.' },
+];
 
 export const SHORTCUTS: Shortcut[] = [
   { id: 'play', label: 'Play or pause', keys: 'Space', group: 'Play' },
@@ -67,6 +89,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'import', label: 'Import media', keys: 'Ctrl+I', group: 'File' },
   { id: 'export', label: 'Export', keys: 'Ctrl+E', group: 'File' },
   { id: 'help', label: 'Show shortcuts', keys: 'Shift+/', group: 'App' },
+  { id: 'settings', label: 'Open Settings', keys: 'Ctrl+,', group: 'App' },
 ];
 /** Shortcuts that cannot be changed (shown in the list for reference). */
 export const FIXED_KEYS: { label: string; keys: string }[] = [
@@ -107,6 +130,13 @@ export class Settings {
   readonly keys = signal<Record<string, string>>({});
   /** on/off switches added in 2.2.0 (missing = default) */
   readonly flags = signal<Record<string, boolean>>({});
+  /** warnings where "Don't ask again" was ticked */
+  readonly dontAsk = signal<string[]>([]);
+  /** your name: written into exported videos and new projects */
+  readonly author = signal('');
+  setDontAsk(k: string) { if (!this.dontAsk().includes(k)) { this.dontAsk.set([...this.dontAsk(), k]); this.save(); } }
+  resetDontAsk() { this.dontAsk.set([]); this.save(); }
+  setAuthor(v: string) { this.author.set(v.trim()); this.save(); }
   flag(name: keyof typeof FLAG_DEFAULTS): boolean { return this.flags()[name] ?? FLAG_DEFAULTS[name]; }
   setFlag(name: keyof typeof FLAG_DEFAULTS, v: boolean) { this.flags.set({ ...this.flags(), [name]: v }); this.save(); }
 
@@ -121,11 +151,15 @@ export class Settings {
       this.beatShow.set(s.beatShow !== false);
       if (s.keys && typeof s.keys === 'object') this.keys.set(s.keys);
       if (s.flags && typeof s.flags === 'object') this.flags.set(s.flags);
+      if (Array.isArray(s.dontAsk)) this.dontAsk.set(s.dontAsk);
+      if (typeof s.author === 'string') this.author.set(s.author);
     } catch { /* first run */ }
     this.apply();
   }
   private save() {
-    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), autoFill: this.autoFill(), voiceShow: this.voiceShow(), beatShow: this.beatShow(), keys: this.keys(), flags: this.flags() }));
+    Api.setLS(LS, JSON.stringify({ theme: this.theme(), large: this.large(), hoverHelp: this.hoverHelp(), autoFill: this.autoFill(), voiceShow: this.voiceShow(), beatShow: this.beatShow(), keys: this.keys(), flags: this.flags(), dontAsk: this.dontAsk(), author: this.author() }));
+    // the loading card reads this before V Edit starts
+    try { localStorage.setItem('vedit.splash', this.flag('splash') ? '1' : '0'); } catch { /* ignore */ }
     this.apply();
   }
   apply() {

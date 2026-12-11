@@ -189,7 +189,10 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
     const b = this.brush();
     this.add(newStroke(pts[k], { color: b.color, alpha: k === 'banner' ? 95 : 90, w: k === 'banner' ? 0.14 : 0.012, rough: true, neon: b.neon, glow: b.glow }, k === 'banner' ? 'Brush banner' : 'Brush ' + k));
   }
-  remove(id: string) { this.edit((t) => { t.layers = t.layers.filter((l) => l.id !== id); }); if (this.selId() === id) this.selId.set(null); }
+  async remove(id: string) {
+    const l = this.thumb()?.layers.find((x) => x.id === id);
+    if (l && !(await this.store.warn.confirm('warnLayer', `Delete the layer "${l.name}"?`, 'Ctrl+Z brings it back.', 'Delete layer'))) return;
+    this.edit((t) => { t.layers = t.layers.filter((l) => l.id !== id); }); if (this.selId() === id) this.selId.set(null); }
   duplicate(id: string) {
     const l = this.thumb()?.layers.find((x) => x.id === id); if (!l) return;
     const c = { ...structuredClone(l), id: uid(), name: l.name + ' copy', x: Math.min(0.95, l.x + 0.02), y: Math.min(0.95, l.y + 0.02) };
@@ -678,6 +681,11 @@ export class ThumbEditor implements AfterViewInit, OnDestroy {
 
   /* ---- one design for many songs */
   batchOpen = signal(false);
+  async closeBatch() {
+    if (this.batchBusy()) return;
+    if (this.batchNames().trim() && !(await this.store.warn.confirm('warnDiscard', 'Close without saving the thumbnails?', 'The song names you typed are thrown away.', 'Close', false))) return;
+    this.batchOpen.set(false);
+  }
   batchNames = signal('');
   batchPics = signal<string[]>([]);
   batchBusy = signal('');

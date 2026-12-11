@@ -261,6 +261,7 @@ export class Exporter {
     const req = {
       id, name: o.name, output, width: W, height: H, fps: s.fps, start: o.start, end: o.end,
       encoder: this.encoderName(), crf: CRF[s.quality], audioBitrateK: 192, still: !!o.still, bitrateK: Math.round((s.bitrate || 0) * 1000),
+      metadata: this.metadata(d),
       backgroundPng: d.background?.on ? await Api.writeOverlay(id, 'background', backgroundPng(d.background, W, H)) : '',
       globalFade: o.short ? 0 : d.globalFade, clips: rclips, overlays, visualizer: d.visualizer ?? null,
       fx: await this.fxList(id, W, H, o.start, o.end), loudnorm: this.settings().loudness, beatPeriod: this.store.beatGrid()?.period ?? 0, beatPhase: (this.store.beatGrid()?.phase ?? 0) - o.start,
@@ -270,6 +271,13 @@ export class Exporter {
     this.batch.update((b) => [...b, id]);
   }
 
+  /** title, author and year written into the video file */
+  private metadata(d: { name: string; author?: string; cards?: { intro?: { title: string; subtitle: string } } }): [string, string][] {
+    const author = (d.author || this.store.settingsAuthor()).trim(), y = String(new Date().getFullYear());
+    const m: [string, string][] = [['title', (d.cards?.intro?.title || d.name || '').trim()], ['date', y], ['comment', 'Made with V Edit' + (d.cards?.intro?.subtitle ? ' · ' + d.cards.intro.subtitle : '')]];
+    if (author && this.store.settingsFlag('authorMeta')) m.push(['artist', author], ['album_artist', author], ['author', author], ['copyright', `© ${y} ${author}`]);
+    return m.filter(([, v]) => !!v);
+  }
   /** Effects in the exported part (times from its start); particle loops are drawn here as frames. */
   private async fxList(id: string, W: number, H: number, a: number, b: number) {
     const out = [];
@@ -343,6 +351,7 @@ export class Exporter {
     try {
       if (this.busy()) return;
       this.begin();
+      if (!(await this.store.askName('export'))) return;
       this.prep.set('Preparing');
       await this.folderOk();
       const d = this.store.doc();
@@ -361,6 +370,7 @@ export class Exporter {
     try {
       if (this.busy()) return;
       this.begin();
+      if (!(await this.store.askName('export'))) return;
       this.prep.set('Preparing');
       await this.folderOk();
       const d = this.store.doc();
@@ -376,6 +386,7 @@ export class Exporter {
     try {
       if (this.busy()) return;
       this.begin();
+      if (!(await this.store.askName('export'))) return;
       this.prep.set('Preparing');
       await this.folderOk();
       const d = this.store.doc();
@@ -392,6 +403,7 @@ export class Exporter {
     try {
       if (this.busy()) return;
       this.begin();
+      if (!(await this.store.askName('export'))) return;
       this.prep.set('Preparing');
       await this.folderOk();
       const tall = this.shapeTall();

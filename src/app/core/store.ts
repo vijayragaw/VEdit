@@ -4,6 +4,7 @@ import { Dialogs } from '../ui/dialog';
 import { BeatGrid, Fx } from './effects';
 import { isSeeThrough } from './pathutil';
 import { keysAt } from './motion';
+import { Warnings } from './warnings';
 import { srcAt } from './timeline-util';
 import { Injectable, computed, signal } from '@angular/core';
 import { Api, SoundInfo } from './tauri';
@@ -21,6 +22,7 @@ const MIN_LEN = 0.05;
 export class Store {
   private settings = inject(Settings);
   private dialogs = inject(Dialogs);
+  readonly warn = inject(Warnings);
   readonly doc = signal<Project>(newProject());
   readonly path = signal('');
   readonly dirty = signal(false);
@@ -788,6 +790,11 @@ export class Store {
   setMarker(id: string, p: Partial<{ t: number; note: string; color: string }>) {
     this.update((d) => { const m = d.markers?.find((x) => x.id === id); if (m) Object.assign(m, p); d.markers?.sort((a, b) => a.t - b.t); }, 'mk' + id);
   }
+  async removeAllMarkers() {
+    const n = this.doc().markers?.length ?? 0;
+    if (!n || !(await this.warn.confirm('warnMarkers', `Delete all ${n} markers?`, 'Their notes go too. Ctrl+Z brings them back.', 'Delete markers'))) return;
+    this.update((d) => { d.markers = []; });
+  }
   removeMarker(id: string) { this.update((d) => { d.markers = (d.markers ?? []).filter((x) => x.id !== id); }); }
   /** markers as YouTube chapters ("0:00 Intro" lines; YouTube wants the first at 0:00) */
   chapters(): string {
@@ -1208,6 +1215,13 @@ export class Store {
   setTrack(id: string, patch: Partial<Track>) { this.update((d) => { const t = d.tracks.find((x) => x.id === id); if (t) Object.assign(t, patch); }); }
 
   /* ---------------------------------- lyrics ---------------------------------- */
+  /** before lyrics are replaced: asks when lines with times would be lost */
+  async okToReplaceLyrics(): Promise<boolean> {
+    const ls = this.doc().lyrics, timed = ls.filter((l) => l.start != null).length;
+    if (!ls.length) return true;
+    return this.warn.confirm('warnLyrics', `Replace the ${ls.length} lyric lines you have?`,
+      (timed ? `${timed} of them have times you tapped; those times are lost. ` : '') + 'Ctrl+Z brings them back.', 'Replace lines');
+  }
   setLyricsFromText(main: string[], sub: string[]) {
     const tr = this.curTrackId();
     this.update((d) => { d.lyrics = makeLyrics(main, sub).map((l) => ({ ...l, track: tr })); });
@@ -1447,7 +1461,10 @@ export class Store {
     return sh.id;
   }
   updateShort(id: string, patch: Partial<Short>, key = '') { this.update((d) => { const s = d.shorts.find((x) => x.id === id); if (s) Object.assign(s, patch); }, key ? key + id : ''); }
-  removeShort(id: string) { this.update((d) => { d.shorts = d.shorts.filter((s) => s.id !== id); }); if (this.activeShort() === id) this.activeShort.set(null); if (this.selection()?.id === id) this.selection.set(null); }
+  async removeShort(id: string) {
+    const sh = this.doc().shorts.find((x) => x.id === id);
+    if (sh && !(await this.warn.confirm('warnShort', `Remove the Short "${sh.name}"?`, 'Its part of the video, its own background and settings are removed. Ctrl+Z brings it back.', 'Remove Short'))) return;
+    this.update((d) => { d.shorts = d.shorts.filter((s) => s.id !== id); }); if (this.activeShort() === id) this.activeShort.set(null); if (this.selection()?.id === id) this.selection.set(null); }
   /** Move a short's start/end to the nearest lyric line boundaries. */
   snapShortToLines(id: string) {
     const d0 = this.doc();
@@ -1496,8 +1513,28 @@ export class Store {
     const missing = d.media.filter((m) => m.missing).length;
     if (missing) this.notify(`${missing} media file(s) could not be found. In the Media panel use "Find in a folder…" or Relink.`, 'error');
   }
+  settingsAuthor() { return this.settings.author(); }
+  settingsFlag(k: 'authorMeta') { return this.settings.flag(k); }
+  isUntitled() { const n = (this.doc().name || '').trim(); return !n || /^untitled$/i.test(n); }
+  /** "Give this project a name?" (Settings › Warnings switch). false = cancelled */
+  async askName(why: 'export' | 'save'): Promise<boolean> {
+    if (!this.settings.flag('nameAsk') || !this.isUntitled()) return true;
+    const guess = (this.doc().cards?.intro?.title || '').trim();
+    this.dialogs.typed = guess;
+    const r = await this.dialogs.ask({
+      title: 'Give this project a name?',
+      text: why === 'export' ? 'The video file is named after the project, so you get "Song name.mp4" instead of "Untitled.mp4".' : 'The project file and its exports get this name.',
+      input: guess, safe: 'ok',
+      buttons: [{ id: 'cancel', label: 'Cancel', kind: 'plain' }, { id: 'skip', label: why === 'export' ? 'Export as Untitled' : 'Keep Untitled', kind: 'plain' }, { id: 'ok', label: 'Use this name', kind: 'primary' }],
+    });
+    if (r === 'cancel') return false;
+    const v = this.dialogs.typed.trim();
+    if (r === 'ok' && v) this.update((d) => { d.name = v; });
+    return true;
+  }
   async save(forceAs = false): Promise<boolean> {
     let p = this.path();
+    if (!p && !(await this.askName('save'))) return false;
     if (!p || forceAs) {
       p = await Api.pickProjectSave(this.doc().name || 'project');
       if (!p) return false;

@@ -18,7 +18,7 @@
   <input class="pname" [value]="store.doc().name" (change)="rename($any($event.target).value)" aria-label="Project name" />
   <span class="mute small saved">{{ store.dirty() ? 'Unsaved' : (store.path() ? 'Saved' : '') }}</span>
   <span class="sp"></span>
-  <button class="ib" (click)="openSettings('look')" title="Settings: colour theme, size, hover help" aria-label="Settings"><ve-icon name="adjust" /></button>
+  <button class="ib" (click)="openSettings('look')" title="Settings (Ctrl+,): look, editing, warnings, shortcuts, export, updates, about" aria-label="Settings"><ve-icon name="gear" /></button>
   <button class="ib" (click)="openSettings('keys')" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts"><ve-icon name="key" /></button>
   <button class="pri exp" [class.run]="exporter.busy()" (click)="exportOpen.set(true)" title="Export (Ctrl+E)">@if (exporter.busy()) { <i class="fill" [style.width.%]="pct()"></i><span class="spin"></span> Exporting {{ progress() }} } @else { <ve-icon name="export" [size]="15" /> Export }</button>
 </header>

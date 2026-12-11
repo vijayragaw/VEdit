@@ -499,7 +499,7 @@ export class Timeline {
       ...(ms.length ? [{ sep: true } as const] : []),
       { label: 'Add marker at the playhead', key: 'marker', act: () => this.addMarker() },
       { label: 'Copy as YouTube chapters', off: !ms.some((m) => m.note.trim()), act: () => this.copyChapters() },
-      { label: 'Delete all markers', danger: true, off: !ms.length, act: () => this.store.update((d) => { d.markers = []; }) },
+      { label: 'Delete all markers', danger: true, off: !ms.length, act: () => this.store.removeAllMarkers() },
     ], 'Markers');
   }
   async copyChapters() {

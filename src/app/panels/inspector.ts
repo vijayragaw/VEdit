@@ -463,6 +463,9 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
           <div class="seg">
             @for (a of aspects; track a.v) { <button type="button" [class.on]="store.doc().aspect === a.v" (click)="setAspect(a.v)" [title]="a.t">{{ a.l }}</button> }
           </div>
+          <div class="sec">Author</div>
+          <input [value]="store.doc().author ?? ''" (change)="setAuthor($any($event.target).value)" [placeholder]="(store.settingsAuthor() || 'Your name') + ' (from Settings › About)'" aria-label="Author of this project" />
+          <p class="mute small">Written into the exported video with the song name and year (Settings › About can switch this off).</p>
           <div class="sec">Intro and end cards</div>
           @for (k of cardKeys; track k) {
             <div class="card">
@@ -617,6 +620,7 @@ export class Inspector {
     return p.map(([x, y]) => `${(x * 100).toFixed(1)},${(29 - (y / mx) * 27).toFixed(1)}`).join(' ');
   }
   setEcho(c: Clip, k: string) { this.store.setClip(c.id, { echo: k ? { kind: k as 'room', mix: c.echo?.mix ?? 40 } : null }); }
+  setAuthor(v: string) { this.store.update((d) => { d.author = v.trim() || undefined; }); }
   setBg(p: Partial<Background>) { this.store.update((d) => { d.background = { ...(d.background ?? defaultBackground()), ...p }; }, 'bg' + Object.keys(p).join()); }
   kind = computed(() => { const c = this.c(); if (c && this.store.track(c.track)?.kind === 'audio') return 'audio'; return this.media()?.kind ?? 'video'; });
   curTrack = computed(() => trackOf(this.store.doc(), this.store.curTrackId()));
@@ -779,6 +783,12 @@ export class Inspector {
   }
   setFade(v: number) { this.store.update((d) => { d.globalFade = v; }, 'gf'); }
   aspects = ASPECTS;
-  setAspect(v: Aspect) { this.store.update((d) => { d.aspect = v; }); }
+  async setAspect(v: Aspect) {
+    const d0 = this.store.doc();
+    if (d0.aspect === v) return;
+    const busy = d0.clips.length + d0.titles.length + d0.lyrics.length > 0;
+    if (busy && !(await this.store.warn.confirm('warnAspect', `Change the shape to ${v}?`, 'Pictures are cropped or fitted again, and text and stickers move to fit the new shape. Ctrl+Z goes back.', 'Change shape', false))) return;
+    this.store.update((d) => { d.aspect = v; });
+  }
   async pickLogo() { const p = await Api.pickImage(); if (p) this.store.setBranding({ logoPath: p }); }
 }

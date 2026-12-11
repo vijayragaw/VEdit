@@ -19,7 +19,7 @@ import { ExportPanel } from './panels/export-panel';
 import { FilterGallery, StickerGallery, TextGallery, TransitionGallery, FxGallery } from './panels/galleries';
 import { Icon } from './ui/icons';
 import { Tooltip } from './ui/tooltip';
-import { SettingsDialog } from './panels/settings-dialog';
+import { Section, SettingsDialog } from './panels/settings-dialog';
 import { Settings, keyName } from './core/settings';
 import { Transform } from './core/transform';
 import { Updater } from './core/updater';
@@ -44,10 +44,10 @@ export class App implements OnInit {
     if (t) { this.leftTab.set(t as LeftTab); untracked(() => this.store.openTool.set(null)); }
   });
   exportOpen = signal(false);
-  settingsOpen = signal<'' | 'look' | 'keys'>('');
+  settingsOpen = signal<'' | Section>('');
   settings = inject(Settings);
   tf = inject(Transform);
-  openSettings(t: 'look' | 'keys') { this.settingsOpen.set(t); }
+  openSettings(t: Section) { this.settingsOpen.set(t); }
   tlHeight = signal(300);
   /* ------------------------------ pages (like DaVinci Resolve) ------------------------------ */
   readonly pages: { id: Page; label: string; icon: string; tip: string }[] = [
@@ -103,12 +103,25 @@ export class App implements OnInit {
   tabLabel = computed(() => this.leftTabs.find((t) => t.id === this.leftTab())!.label);
 
   async ngOnInit() {
-    await this.exporter.init();
-    const s = await Api.sessionStart();
-    if (s.hasRecovery) this.recovery.set({ at: s.savedAt });
-    await Api.onFileDrop((paths) => this.dropFiles(paths));
-    await Api.onCloseRequested(() => this.confirmClose());
-    this.updater.init();
+    const sp = (window as unknown as { veditSplash?: { step(s: string): void; version(v: string): void; done(): void; error(m: string): void } }).veditSplash;
+    try {
+      sp?.step('Checking FFmpeg…');
+      await this.exporter.init();
+      sp?.step('Looking for unsaved work…');
+      const s = await Api.sessionStart();
+      if (s.hasRecovery) this.recovery.set({ at: s.savedAt });
+      await Api.onFileDrop((paths) => this.dropFiles(paths));
+      await Api.onCloseRequested(() => this.confirmClose());
+      sp?.step('Loading fonts…');
+      await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2500))]);
+      await this.updater.init();
+      sp?.version(this.updater.version());
+      if (Api.isTauri() && !this.exporter.ff().ok) { sp?.error('FFmpeg was not found, so videos cannot be exported. Reinstall V Edit, or put ffmpeg.exe and ffprobe.exe next to V Edit.exe. You can still edit.'); return; }
+    } catch (e) {
+      sp?.error('Something went wrong while starting: ' + (e instanceof Error ? e.message : e) + '. You can still try to work.');
+      return;
+    }
+    sp?.done();
   }
   updater = inject(Updater);
 
@@ -124,8 +137,10 @@ export class App implements OnInit {
     const d = this.store.doc();
     const empty = !d.clips.length && !d.lyrics.length && !d.titles.length && !d.media.length;
     if (!this.store.dirty()) {
-      if (empty || what !== 'new') return true;
-      return this.dialogs.confirm('Start a new project?', `"${d.name}" is saved. It closes and an empty project opens.`, 'New project', false);
+      if (empty || what === 'close') return true;
+      return what === 'new'
+        ? this.store.warn.confirm('warnOpen', 'Start a new project?', `"${d.name}" is saved. It closes and an empty project opens.`, 'New project', false)
+        : this.store.warn.confirm('warnOpen', 'Open another project?', `"${d.name}" is saved. It closes and the other project opens.`, 'Open', false);
     }
     const r = await this.dialogs.ask({
       title: `Save changes to "${d.name}"?`,
@@ -150,7 +165,31 @@ export class App implements OnInit {
     try { await this.store.load(json, ''); this.store.dirty.set(true); this.store.notify('Recovered your last autosave. Use Save to keep it.'); }
     catch (e) { this.store.notify('The autosave could not be read: ' + (e instanceof Error ? e.message : e), 'error'); }
   }
-  discardRecovery() { this.recovery.set(null); Api.sessionEnd(false).then(() => Api.sessionStart()); }
+  async discardRecovery() {
+    if (!(await this.store.warn.confirm('warnRecovery', 'Throw away the recovered work?', 'The backup of your last unsaved work is deleted for good. Recover keeps it.', 'Throw it away'))) return;
+    this.recovery.set(null); Api.sessionEnd(false).then(() => Api.sessionStart());
+  }
+  /* ---- deleting with warnings */
+  private async deleteMany() {
+    const all = this.store.picked(), n = new Set(all.map((x) => x.id)).size;
+    if (n === 1) { void this.deleteOne(all[0]); return; }
+    if (!(await this.store.warn.confirm('warnDeleteMany', `Delete ${n} items?`, 'The clips, texts, lyric lines or effects you picked are removed. Ctrl+Z brings them back.', `Delete ${n}`))) return;
+    this.store.deletePicked();
+  }
+  private async deleteOne(s: { type: string; id: string }) {
+    const name = s.type === 'clip' ? 'this clip' : s.type === 'lyric' ? 'this lyric line' : s.type === 'title' ? 'this text' : 'this effect';
+    const ly = s.type === 'lyric' ? this.store.doc().lyrics.find((l) => l.id === s.id) : null;
+    const words = !!ly?.words?.some((w) => w != null);
+    if (words && !(await this.store.warn.confirm('warnLyrics', 'Delete this lyric line?', 'Its word times (tapped with W) go too. Ctrl+Z brings it back.', 'Delete line'))) return;
+    if (!words && !(await this.store.warn.confirm('warnDeleteEvery', `Delete ${name}?`, 'Ctrl+Z brings it back.', 'Delete'))) return;
+    if (s.type === 'clip') this.store.removeClip(s.id); else if (s.type === 'lyric') this.store.removeLyric(s.id);
+    else if (s.type === 'title') this.store.removeTitle(s.id); else if (s.type === 'fx') this.store.removeFx(s.id);
+  }
+  private async ripple() {
+    if (!this.store.picked().length) { this.store.rippleDelete(); return; }
+    if (!(await this.store.warn.confirm('warnRipple', 'Ripple delete?', 'The picked clips are removed and everything after them on their tracks moves left to close the gap. Ctrl+Z brings it back.', 'Ripple delete'))) return;
+    this.store.rippleDelete();
+  }
 
   /* ------------------------------ file menu ------------------------------ */
   private menus = inject(Menus);
@@ -192,7 +231,9 @@ export class App implements OnInit {
   }
   async confirmClose(): Promise<boolean> {
     if (this.exporter.working() && !(await this.dialogs.confirm('Quit V Edit?', 'A video is still rendering. Quitting cancels it.', 'Quit and cancel render'))) return false;
+    const wasDirty = this.store.dirty();
     if (!(await this.leaveProject('close'))) return false;
+    if (!wasDirty && !(await this.store.warn.confirm('warnClose', 'Close V Edit?', 'Everything is saved.', 'Close V Edit', false))) return false;
     await Api.sessionEnd(false);
     return true;
   }
@@ -269,7 +310,7 @@ export class App implements OnInit {
       case 'jklL': this.engine.jkl('l'); break;
       case 'selAfter': this.store.selectFrom(this.store.time()); break;
       case 'selAll': this.store.selectFrom(0); break;
-      case 'ripple': this.store.rippleDelete(); break;
+      case 'ripple': void this.ripple(); break;
       case 'zoomFit': this.store.tlCmd.set({ k: 'fit', n: Date.now() }); break;
       case 'zoomSel': this.store.tlCmd.set({ k: 'sel', n: Date.now() }); break;
       case 'marker': this.store.addMarker(); this.store.notify('Marker added. Double-click it on the ruler to write a note.'); break;
@@ -278,11 +319,10 @@ export class App implements OnInit {
       case 'delete': {
         if (this.store.range()) { this.store.cutRange(); break; }
         const s = this.store.selection();
-        if (this.store.multi().length) { this.store.deletePicked(); break; }
+        if (this.store.multi().length) { void this.deleteMany(); break; }
         if (!s) break;
-        if (s.type === 'clip') this.store.removeClip(s.id); else if (s.type === 'lyric') this.store.removeLyric(s.id);
-        else if (s.type === 'title') this.store.removeTitle(s.id); else if (s.type === 'short') this.store.removeShort(s.id);
-        else if (s.type === 'fx') this.store.removeFx(s.id);
+        if (s.type !== 'short' && s.type !== 'brand') { void this.deleteOne(s); break; }
+        if (s.type === 'short') this.store.removeShort(s.id);
         else if (s.type === 'brand') this.store.notify('Turn the logo off with its Show boxes on the right.');
         break;
       }
@@ -303,6 +343,7 @@ export class App implements OnInit {
       case 'import': this.importMedia(); break;
       case 'export': if (this.pagesOn()) this.goPage('export'); else this.exportOpen.set(true); break;
       case 'help': this.openSettings('keys'); break;
+      case 'settings': this.openSettings('look'); break;
     }
   }
   @HostListener('window:keyup', ['$event']) onKeyUp(e: KeyboardEvent) {

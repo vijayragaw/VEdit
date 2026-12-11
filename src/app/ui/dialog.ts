@@ -13,6 +13,8 @@ export interface AskOptions {
   safe: string;
   /** shows a text box with this starting text (read it from Dialogs.typed) */
   input?: string;
+  /** shows "Don't ask again" (read it from Dialogs.notAgain) */
+  dontAsk?: boolean;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -20,12 +22,15 @@ export class Dialogs {
   readonly open = signal<(AskOptions & { done: (id: string) => void }) | null>(null);
   /** Shows the window; resolves to the id of the button pressed, or 'cancel'. */
   ask(o: AskOptions): Promise<string> {
+    this.notAgain = false;
     const prev = this.open();
     if (prev) prev.done('cancel');
     return new Promise((res) => this.open.set({ ...o, done: (id) => { this.open.set(null); res(id); } }));
   }
   /** text typed in the box of the last ask with input */
   typed = '';
+  /** "Don't ask again" was ticked in the last ask */
+  notAgain = false;
   /** Asks for a name; null when cancelled. */
   async prompt(title: string, text: string, value: string, action = 'OK'): Promise<string | null> {
     this.typed = value;
@@ -49,6 +54,7 @@ export class Dialogs {
       <h3>{{ o.title }}</h3>
       @if (o.text) { <p>{{ o.text }}</p> }
       @if (o.input !== undefined) { <input class="inp" #inp [value]="o.input" (input)="d.typed = $any($event.target).value" aria-label="Name" /> }
+      @if (o.dontAsk) { <label class="na"><input type="checkbox" (change)="d.notAgain = $any($event.target).checked" /> Don't ask again <span>(turn it back on in Settings › Warnings)</span></label> }
       <div class="btns">
         @for (b of o.buttons; track b.id) {
           <button type="button" [class]="b.kind ?? 'plain'" [class.safe]="b.id === o.safe" (click)="o.done(b.id)">{{ b.label }}</button>
@@ -68,6 +74,7 @@ export class Dialogs {
     .primary{background:var(--ac);color:var(--on-ac);border-color:var(--ac)}
     .danger{background:#c0392b;color:#fff;border-color:#c0392b}
     .safe{box-shadow:0 0 0 2px var(--acbg)}
+    .na{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--ink2);margin:-6px 0 12px}.na span{color:var(--mute);font-size:11px}
     .keys{margin:10px 0 0;font-size:11px;color:var(--mute);text-align:right}
   `],
 })

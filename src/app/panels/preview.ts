@@ -340,7 +340,13 @@ export class Preview implements AfterViewInit {
   });
   private fsExit = document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && this.store.fullView()) this.store.fullView.set(false); });
   aspects = ASPECTS;
-  setAspect(v: Aspect) { this.store.update((d) => { d.aspect = v; }); }
+  async setAspect(v: Aspect) {
+    const d0 = this.store.doc();
+    if (d0.aspect === v) return;
+    const busy = d0.clips.length + d0.titles.length + d0.lyrics.length > 0;
+    if (busy && !(await this.store.warn.confirm('warnAspect', `Change the shape to ${v}?`, 'Pictures are cropped or fitted again, and text and stickers move to fit the new shape. Ctrl+Z goes back.', 'Change shape', false))) return;
+    this.store.update((d) => { d.aspect = v; });
+  }
   setVol(v: number) { this.vol.set(v); this.engine.master = v / 100; }
 
   private selHit(): Hit | null {

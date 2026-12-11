@@ -390,9 +390,9 @@
     </div>
   }
   @if (batchOpen()) {
-    <div class="pvmask" (pointerdown)="$event.target === $event.currentTarget && !batchBusy() && batchOpen.set(false)">
+    <div class="pvmask" (pointerdown)="$event.target === $event.currentTarget && closeBatch()">
       <div class="pv batch">
-        <div class="pvbar"><b>One design for many songs</b><span class="sp"></span><button type="button" class="sm" (click)="batchOpen.set(false)" [disabled]="!!batchBusy()">Close</button></div>
+        <div class="pvbar"><b>One design for many songs</b><span class="sp"></span><button type="button" class="sm" (click)="closeBatch()" [disabled]="!!batchBusy()">Close</button></div>
         <p class="small">The biggest text gets each song name. Pictures (optional) replace the first picture, in the same order.</p>
         <textarea rows="8" [value]="batchNames()" (input)="batchNames.set($any($event.target).value)" placeholder="One song name on each line" aria-label="Song names"></textarea>
         <div class="row"><button type="button" class="sm" (click)="batchPickPics()">Pictures…</button><span class="mute small">{{ batchPics().length ? batchPics().length + ' pictures' : 'No pictures: the design\'s own picture is kept' }}</span></div>

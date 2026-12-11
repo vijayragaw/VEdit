@@ -1,6 +1,6 @@
 [package]
 name = "vedit"
-version = "2.4.0"
+version = "2.4.1"
 description = "V Edit - Video Studio"
 authors = ["V Edit"]
 edition = "2021"

@@ -2,6 +2,7 @@ import { Component, computed, input } from '@angular/core';
 
 /** One consistent line-icon set (24x24, 1.8 stroke) used across the app. */
 const P: Record<string, string> = {
+  gear: 'M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.5 7.5 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.5 7.5 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.5 7.5 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.5 7.5 0 0 0 1.7-1l2.5 1 2-3.5z',
   media: 'M3 5h18v14H3zM3 9h18M8 5v4M16 5v4M10 12.5l4 2.5-4 2.5z',
   audio: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
   text: 'M4 6V4h16v2M12 4v16M8 20h8',

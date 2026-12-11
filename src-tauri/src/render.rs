@@ -453,6 +453,8 @@ pub struct RenderRequest {
     pub bitrate_k: u32, // video bitrate in kbit/s (0 = use crf quality)
     #[serde(default)]
     pub background_png: String, // picture behind the clips (colour, gradient or pattern drawn by the editor)
+    #[serde(default)]
+    pub metadata: Vec<(String, String)>, // title, artist, date… written into the file
 }
 
 /// An effect over all the video for a stretch of time (src/app/core/effects.ts).
@@ -489,7 +491,7 @@ impl Default for RenderRequest {
     fn default() -> Self {
         RenderRequest {
             id: String::new(), name: String::new(), output: String::new(), width: 1920, height: 1080, fps: 30, start: 0.0, end: 0.0,
-            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None, fx: vec![], beat_period: 0.0, beat_phase: 0.0, loudnorm: false, bitrate_k: 0, background_png: String::new(),
+            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None, fx: vec![], beat_period: 0.0, beat_phase: 0.0, loudnorm: false, bitrate_k: 0, background_png: String::new(), metadata: vec![],
         }
     }
 }
@@ -1556,6 +1558,13 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
     if !req.still {
         post.extend(["-r".into(), fps.to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", req.audio_bitrate_k), "-ar".into(), "48000".into(), "-ac".into(), "2".into(), "-movflags".into(), "+faststart".into()]);
     }
+    if !req.still {
+        for (k, v) in &req.metadata {
+            let k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let v: String = v.chars().filter(|c| !c.is_control()).take(300).collect();
+            if !k.is_empty() && !v.is_empty() { post.extend(["-metadata".into(), format!("{k}={v}")]); }
+        }
+    }
     post.push(req.output.clone());
     Ok(Plan { pre, graph: g.join(";\n"), post, duration: dur })
 }
@@ -2102,7 +2111,8 @@ mod tests {
         let mut c = clip("video", &p("ramp.mp4"), 0, 4.0, 2.0);
         c.curve = vec![1.6, 1.6, 1.6, 0.3, 0.3, 1.6, 1.6, 0.6];
         let req = RenderRequest { id: "s240".into(), output: p("o.mp4"), width: 160, height: 90, fps: 25, end: 7.0, bitrate_k: 800,
-            background_png: p("bg.png"), clips: vec![r.clone(), f, c], ..Default::default() };
+            background_png: p("bg.png"), clips: vec![r.clone(), f, c],
+            metadata: vec![("title".into(), "Jannal Oram".into()), ("artist".into(), "Vijay Ravi".into()), ("comment".into(), "Made with V Edit".into())], ..Default::default() };
         let plan = build_plan(&req).unwrap();
         assert!(plan.graph.contains(",reverse") && plan.graph.contains("areverse") && plan.graph.contains("afftdn") && plan.graph.contains("aecho"), "{}", plan.graph);
         assert!(plan.graph.contains("setpts='(if(lt(T,"), "curve");
@@ -2111,6 +2121,9 @@ mod tests {
         let out = p("o.mp4");
         let info = crate::media::probe(&out).unwrap();
         assert!((info.duration - 7.0).abs() < 0.2, "length {}", info.duration);
+        let tags = &probe_json(&out)["format"]["tags"];
+        assert_eq!(tags["title"], "Jannal Oram", "{tags}");
+        assert_eq!(tags["artist"], "Vijay Ravi", "{tags}");
         let (a, b) = (luma_at(&out, 0.1), luma_at(&out, 2.8));
         assert!(a > b + 80, "reversed: start {a} should be much brighter than end {b}");
         let (f1, f2) = (luma_at(&out, 3.1), luma_at(&out, 3.9));

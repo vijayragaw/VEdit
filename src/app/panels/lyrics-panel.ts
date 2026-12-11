@@ -209,9 +209,10 @@ export class LyricsPanel {
     });
   }
 
-  load() {
+  async load() {
     const m = splitLines(this.main());
     if (!m.length) return;
+    if (!(await this.store.okToReplaceLyrics())) return;
     this.store.setLyricsFromText(m, splitLines(this.sub()));
     this.store.notify(m.length + ' lines loaded');
   }
@@ -219,6 +220,7 @@ export class LyricsPanel {
     const f = await Api.pickLyricsFile();
     if (!f) return;
     const lrc = /\.lrc$/i.test(f.name) || /^\s*\[\d+:\d+/m.test(f.text) ? parseLrc(f.text) : null;
+    if (!(await this.store.okToReplaceLyrics())) return;
     if (lrc?.length) {
       this.store.setLyricsRaw(lrc);
       this.store.notify(lrc.length + ' timed lines imported');

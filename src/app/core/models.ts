@@ -232,6 +232,8 @@ export interface Project {
   thumbIntro?: { on: boolean; sec: number; clipId: string | null; trackId: string | null } | null;
   /** saved timeline views (which rows are folded) */
   views?: { name: string; hidden: string[] }[];
+  /** who made it (exported videos carry it); empty = the name in Settings */
+  author?: string;
   /** markers with notes on the timeline (M) */
   markers?: Marker[];
   /** colour, gradient or pattern behind the clips (where no clip covers the frame) */

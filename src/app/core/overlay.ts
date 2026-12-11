@@ -6,7 +6,7 @@ import { Motion, Movable, NO_MOTION, applyMotion, hasMotion, motionAt } from './
  */
 import { Api } from './tauri';
 import { Sprite, TextFx, drawTextFx, drawTextHold } from './textfx';
-import { Branding, Card, EnterAnim, Lyric, LyricStyle } from './models';
+import { Branding, Card, EnterAnim, Lyric, LyricStyle, WIDE_ANIMS } from './models';
 
 export const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 export const ease = (q: number) => 1 - Math.pow(1 - clamp(q), 3);
@@ -184,6 +184,19 @@ export interface DrawOpts {
   mo?: Motion; W?: number; H?: number;
 }
 
+/* easing for the ways in and out */
+const backOut = (q: number) => { const b = clamp(q) - 1; return 1 + 2.70158 * b * b * b + 1.70158 * b * b; };
+const bounceOut = (q: number) => {
+  let x = clamp(q); const n1 = 7.5625, d1 = 2.75;
+  if (x < 1 / d1) return n1 * x * x;
+  if (x < 2 / d1) { x -= 1.5 / d1; return n1 * x * x + 0.75; }
+  if (x < 2.5 / d1) { x -= 2.25 / d1; return n1 * x * x + 0.9375; }
+  x -= 2.625 / d1; return n1 * x * x + 0.984375;
+};
+const elasticOut = (q: number) => { const x = clamp(q); return x === 0 ? 0.01 : x === 1 ? 1 : Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1; };
+/** fixed random number for word i (same every frame and in the export) */
+const rh = (i: number, k: number) => { const v = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
+
 /**
  * Draws one lyric line (or title) as it looks at time t. Used by the live preview AND to make the
  * PNG frames FFmpeg overlays on export, so the preview matches the exported video.
@@ -251,8 +264,25 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
     const sn = Math.max(1, segN(s)), sf = L.segFirst[s] ?? 0;
     for (const w of l.words) {
       let a = 1, dx = 0, dy = 0, sc = 1, bl = 0, sung = 0, sweep = 0, clipLine = false;
+      let rot = 0, wsx = 1, wsy = 1, glowUp = 0, reveal = 1, hideFrom = 0;
       const i = idx, li = i - sf;
+      // each word starts a little after the one before it (stagger over the first half)
+      const stag = (qq: number) => clamp((qq - (0.5 * li) / Math.max(1, sn - 1)) / 0.5);
       switch (en) {
+        case 'pop': { a = clamp(q * 3); sc = 0.3 + 0.7 * backOut(q); break; }
+        case 'drop': { a = clamp(q * 5); dy = -(1 - bounceOut(q)) * fs * 3; break; }
+        case 'spin': { const v = stag(q), e = ease(v); a = v; rot = (1 - e) * -Math.PI * 0.6; wsx = wsy = 0.4 + 0.6 * e; break; }
+        case 'flip': { const v = stag(q); a = clamp(v * 3); wsy = Math.max(0.02, ease(v)); break; }
+        case 'stretch': { a = p; wsx = 1 + (1 - p) * 1.6; wsy = 1 - (1 - p) * 0.4; break; }
+        case 'shake': { a = clamp(q * 5); dx = Math.sin(q * 46) * (1 - q) * fs * 0.18; break; }
+        case 'glow': { a = p; glowUp = 1 - q; break; }
+        case 'wave': { const v = stag(q); a = clamp(v * 3); dy = (1 - backOut(v)) * fs * 0.7; break; }
+        case 'scatter': { a = p; dx = (rh(i, 1) - 0.5) * fs * 8 * (1 - p); dy = (rh(i, 2) - 0.5) * fs * 5 * (1 - p); rot = (rh(i, 3) - 0.5) * 1.6 * (1 - p); break; }
+        case 'slam': { a = clamp(q * 4); const e = 1 - Math.pow(1 - clamp(q / 0.45), 3); sc = 3 - 2 * e; if (q > 0.45) dy = Math.sin((q - 0.45) * 50) * (1 - q) * fs * 0.12; break; }
+        case 'flicker': { a = q >= 0.85 ? 1 : (Math.sin(q * 61) + Math.sin(q * 97 + 1.3) > 0.4 ? 1 : 0.15); break; }
+        case 'wipe': { reveal = p; break; }
+        case 'split': { a = p; dx = (li % 2 ? 1 : -1) * (1 - p) * fs * 4; break; }
+        case 'elastic': { a = clamp(q * 4); wsx = elasticOut(q); wsy = 2 - Math.min(1.4, elasticOut(q)); break; }
         case 'fade': a = p; break;
         case 'up': a = p; dy = (1 - p) * fs * 0.7; break;
         case 'down': a = p; dy = -(1 - p) * fs * 0.7; break;
@@ -289,6 +319,15 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
           case 'down': dy += x * fs * 0.7; a *= 1 - x; break;
           case 'zoom': sc *= 1 - 0.3 * x; a *= 1 - x; break;
           case 'blur': bl += x * fs * 0.25; a *= 1 - x; break;
+          case 'pop': sc *= 1 + 0.4 * ease(x); a *= 1 - x; break;
+          case 'drop': dy += x * x * fs * 4; a *= 1 - clamp((x - 0.5) * 2); break;
+          case 'spin': rot += x * Math.PI * 0.6; wsx *= 1 - 0.6 * x; wsy *= 1 - 0.6 * x; a *= 1 - x; break;
+          case 'scatter': dx += (rh(i, 4) - 0.5) * fs * 8 * ease(x); dy += (rh(i, 5) - 0.5) * fs * 5 * ease(x); rot += (rh(i, 6) - 0.5) * 1.6 * x; a *= 1 - x; break;
+          case 'left': dx -= ease(x) * fs * 3; a *= 1 - x; break;
+          case 'right': dx += ease(x) * fs * 3; a *= 1 - x; break;
+          case 'flicker': a *= x <= 0.15 ? 1 : (Math.sin(x * 61) + Math.sin(x * 97 + 1.3) > 0.4 ? 0.15 : 1) * (x > 0.9 ? 0 : 1); break;
+          case 'wipe': hideFrom = x; break;
+          case 'split': dx += (li % 2 ? 1 : -1) * ease(x) * fs * 4; a *= 1 - x; break;
         }
       }
       if (a <= 0.003) continue;
@@ -299,6 +338,19 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
       ctx.translate(L.xc + dx - ox, L.yc + dy - oy);
       ctx.scale(sc, sc);
       const px = x0 + w.x - L.xc, py = l.y - L.yc;
+      if (rot || wsx !== 1 || wsy !== 1) {
+        // turn / squash each word about its own centre
+        const cx = px + w.width / 2;
+        ctx.translate(cx, py); ctx.rotate(rot); ctx.scale(wsx, wsy); ctx.translate(-cx, -py);
+      }
+      if (reveal < 1 || hideFrom > 0) {
+        // wipe: only the part of the line left of the edge shows (way in), or right of it (way out)
+        const lx = x0 - L.xc, edgeIn = lx + l.width * reveal, edgeOut = lx + l.width * hideFrom;
+        ctx.beginPath();
+        if (reveal < 1) ctx.rect(lx - lfs, py - lfs * 1.5, edgeIn - lx + lfs * (reveal > 0 ? 1 : 0), lfs * 3);
+        else ctx.rect(edgeOut, py - lfs * 1.5, l.width + lfs * 2, lfs * 3);
+        ctx.clip();
+      }
       if (st.outlineWidth > 0) {
         ctx.shadowBlur = 0;
         ctx.strokeStyle = st.outlineColor;
@@ -307,6 +359,7 @@ export function drawLyricAt(ctx: CanvasRenderingContext2D, L: Layout, ly: Lyric,
       }
       ctx.shadowColor = st.shadowColor || '#000';
       ctx.shadowBlur = (lfs * st.shadow) / 100 * 0.4;
+      if (glowUp > 0) { ctx.shadowColor = st.shadowColor && st.shadowColor !== '#000000' ? st.shadowColor : st.color; ctx.shadowBlur = Math.max(ctx.shadowBlur, lfs * 1.2 * glowUp); }
       ctx.fillStyle = wordFill(ctx, l, w, st, ly, lfs, px, py, x0 - L.xc, l.width);
       if (sung > 0) {
         ctx.fillStyle = st.hiColor;
@@ -425,7 +478,8 @@ export function lyricFrames(ly: Lyric, st: LyricStyle, W: number, H: number, sta
   const L = layoutLyric(probe, ly, st, W, H);
   const moving = hasMotion(mv);
   // text that moves (or flies apart as dust or petals) can go anywhere, so its frames cover the whole picture
-  const band = moving || hasTextFx(st) ? (moving && !hasTextFx(st) ? motionBand(L, mv!, start, end, W, H) : { x: 0, y: 0, w: W, h: H }) : lyricBand(L, W, H);
+  const wide = WIDE_ANIMS.has(st.enter) || WIDE_ANIMS.has(st.exit) || (ly.segEnters ?? []).some((e) => !!e && WIDE_ANIMS.has(e));
+  const band = moving || hasTextFx(st) || wide ? (moving && !hasTextFx(st) && !wide ? motionBand(L, mv!, start, end, W, H) : { x: 0, y: 0, w: W, h: H }) : lyricBand(L, W, H);
   const c = document.createElement('canvas');
   c.width = band.w; c.height = band.h;
   const g = c.getContext('2d')!;

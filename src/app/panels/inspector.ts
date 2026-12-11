@@ -10,6 +10,9 @@ import { Api } from '../core/tauri';
 import { Slider } from '../ui/ui';
 import { Icon } from '../ui/icons';
 import { ENTER_ANIMS, StyleEditor } from '../ui/style-editor';
+import { SPEED_CURVES } from '../core/timeline-util';
+import { PATTERNS } from '../core/background';
+import { defaultBackground, Background } from '../core/models';
 import { ASPECTS, Aspect, Clip, Corner, Effect, Fit, LyricStyle, TransKind, Transition, Visualizer, defaultEffect, defaultVisualizer, trackOf, ratioOf } from '../core/models';
 
 import { TGROUPS, TRANSITIONS, transId } from '../core/transitions';
@@ -129,6 +132,28 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
             @for (v of speeds; track v) { <button type="button" [class.on]="c.speed === v" (click)="store.setSpeed(c.id, v)">{{ v }}×</button> }
           </div>
           <p class="mute small">{{ c.loop ? 'This clip repeats, so its length stays the same.' : 'The clip keeps the same part of the file, so its length on the timeline changes.' }} Sound keeps its pitch.</p>
+          @if (!c.loop) {
+            <div class="sec">Play backwards</div>
+            <label class="inl" title="The clip plays from its end to its start. The export reverses the sound too; the player plays it without sound"><input type="checkbox" [checked]="!!c.reverse" (change)="store.setClip(c.id, {reverse: $any($event.target).checked, freeze: false, curve: null})" /> Reverse</label>
+            @if (c.reverse && c.length > 30) { <p class="warn small">Long reversed clips need a lot of memory to export. Under 30 s is best.</p> }
+            @if (kind() === 'video') {
+              <div class="sec">Speed curve</div>
+              <select (change)="setCurve(c, $any($event.target).value)" aria-label="Speed curve" [disabled]="!!c.reverse || !!c.freeze">
+                <option value="" [selected]="!c.curve">None (steady speed)</option>
+                @for (k of curves; track k.id) { <option [value]="k.id" [selected]="c.curveName === k.id && !!c.curve" [title]="k.d">{{ k.l }}</option> }
+              </select>
+              @if (c.curve) { <svg class="curve" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><polyline [attr.points]="curvePts(c)" /></svg>
+                <p class="mute small">The clip keeps its length and the same part of the file; only the speed inside it changes. The clip's own sound is left out.</p> }
+              <div class="sec">Freeze frame</div>
+              <div class="row wrap">
+                <button type="button" class="sm" (click)="store.freezeFrame(c.id, 1)" title="Hold the frame at the playhead for 1 second">Hold 1 s</button>
+                <button type="button" class="sm" (click)="store.freezeFrame(c.id, 2)">Hold 2 s</button>
+                <button type="button" class="sm" (click)="store.freezeFrame(c.id, 3)">Hold 3 s</button>
+              </div>
+              <p class="mute small">Holds the picture at the playhead; later clips on this track move right.</p>
+              <label class="inl" title="The whole clip shows one still frame (its first frame)"><input type="checkbox" [checked]="!!c.freeze" (change)="store.setClip(c.id, {freeze: $any($event.target).checked, reverse: false, curve: null})" /> This whole clip is a still frame</label>
+            }
+          }
         }
         @case ('adjust') {
           <label class="inl" title="Off: the clip shows without its filter and adjustments (they are kept)"><input type="checkbox" [checked]="!c.effect.off" (change)="fx('off', !$any($event.target).checked)" /> Colour grade on</label>
@@ -251,6 +276,19 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
             <p class="mute small">Volume points: double-click the waveform of the selected clip to add a point, drag it up or down, right-click it to remove it. Use them to lower the music under a voice-over.</p>
             <p class="mute small">Cut a part: drag across the lower half of the waveform to pick it, then press <kbd>Delete</kbd>. <kbd>Ctrl+C</kbd> copies it, <kbd>Ctrl+V</kbd> pastes it at the playhead.</p>
             <p class="mute small">The player plays volume up to 100%. Export applies the full value (up to 200%).</p>
+            <div class="sec">Clean up and space</div>
+            <div class="field"><ve-slider label="Noise reduction" [value]="c.denoise ?? 0" [min]="0" [max]="100" [def]="0" (changed)="store.setClip(c.id, {denoise: $event}, 'dn')" /></div>
+            <div class="field"><label>Space</label>
+              <select (change)="setEcho(c, $any($event.target).value)" aria-label="Echo or reverb">
+                <option value="" [selected]="!c.echo">None</option>
+                <option value="room" [selected]="c.echo?.kind === 'room'">Room (small reverb)</option>
+                <option value="hall" [selected]="c.echo?.kind === 'hall'">Hall (big reverb)</option>
+                <option value="echo" [selected]="c.echo?.kind === 'echo'">Echo (repeats)</option></select></div>
+            @if (c.echo; as e) { <div class="field"><ve-slider label="Amount" [value]="e.mix" [min]="0" [max]="100" [def]="40" (changed)="store.setClip(c.id, {echo: {kind: e.kind, mix: $event}}, 'em')" /></div> }
+            <p class="mute small">Noise reduction takes out steady hiss and hum. Both are added in the export; the player plays the plain sound.</p>
+            @if (kind() === 'video' && store.track(c.track)?.kind !== 'audio') {
+              <button type="button" (click)="store.separateSound(c.id)" title="The sound becomes its own clip on an audio track, so you can move, cut or clean it on its own">Separate sound</button>
+            }
           } @else { <p class="mute">This file has no sound.</p> }
           <div class="sec">Video sound</div>
           <button type="button" (click)="store.setMuteAllVideoAudio(true)">Mute all video sound</button>
@@ -438,6 +476,22 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
           }
           <div class="field" style="margin-top:8px"><ve-slider label="Fade in/out" [value]="store.doc().globalFade" [min]="0" [max]="3" [step]="0.1" [def]="0" [decimals]="1" unit=" s" (changed)="setFade($event)" /></div>
           <p class="mute small">Fade in/out applies to the whole video, picture and sound. Cards appear on the full video, not on Shorts.</p>
+          <div class="sec">Background</div>
+          <label class="inl" title="Shown where no clip covers the picture: gaps, around picture-in-picture and see-through pictures"><input type="checkbox" [checked]="!!store.doc().background?.on" (change)="setBg({on: $any($event.target).checked})" /> Colour or pattern behind the clips</label>
+          @if (store.doc().background?.on) {
+            @let bg = store.doc().background!;
+            <div class="seg" style="margin:6px 0">
+              <button type="button" [class.on]="bg.kind === 'color'" (click)="setBg({kind: 'color'})">Colour</button>
+              <button type="button" [class.on]="bg.kind === 'gradient'" (click)="setBg({kind: 'gradient'})">Gradient</button>
+              <button type="button" [class.on]="bg.kind === 'pattern'" (click)="setBg({kind: 'pattern'})">Pattern</button></div>
+            <div class="row"><input type="color" [value]="bg.color" (input)="setBg({color: $any($event.target).value})" aria-label="Colour" />
+              @if (bg.kind !== 'color') { <input type="color" [value]="bg.color2" (input)="setBg({color2: $any($event.target).value})" aria-label="Second colour" /> }</div>
+            @if (bg.kind === 'gradient') { <div class="field"><ve-slider label="Direction" [value]="bg.angle" [min]="0" [max]="360" [def]="135" unit="°" (changed)="setBg({angle: $event})" /></div> }
+            @if (bg.kind === 'pattern') {
+              <div class="seg" style="margin:6px 0;flex-wrap:wrap">@for (p of patterns; track p.v) { <button type="button" [class.on]="bg.pattern === p.v" (click)="setBg({pattern: p.v})">{{ p.l }}</button> }</div>
+              <div class="field"><ve-slider label="Size" [value]="bg.scale" [min]="30" [max]="300" [def]="100" unit="%" (changed)="setBg({scale: $event})" /></div>
+            }
+          }
           <div class="sec">Music visualizer</div>
           <label class="inl"><input type="checkbox" [checked]="!!store.doc().visualizer" (change)="toggleVis($any($event.target).checked)" /> Bars or a wave that move with the music</label>
           @if (store.doc().visualizer; as v) {
@@ -467,6 +521,7 @@ type Tab = 'video' | 'speed' | 'adjust' | 'cut' | 'anim' | 'move' | 'audio' | 't
   }
   </div>`,
   styles: [`
+    .curve{width:100%;height:36px;background:var(--bg2);border-radius:6px;margin:6px 0}.curve polyline{fill:none;stroke:var(--ac);stroke-width:1.5;vector-effect:non-scaling-stroke}
     :host{display:flex;flex-direction:column;min-height:0;height:100%}
     .head{display:flex;align-items:center;gap:8px;padding:10px 12px 6px;font-weight:600;color:var(--ink)}
     .ttl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -551,7 +606,19 @@ export class Inspector {
   c = computed(() => this.store.selectedClip());
   t = computed(() => this.store.selectedTitle());
   media = computed(() => { const c = this.c(); return c ? this.store.media(c.mediaId) : undefined; });
-  kind = computed(() => this.media()?.kind ?? 'video');
+  curves = SPEED_CURVES;
+  patterns = PATTERNS;
+  setCurve(c: Clip, id: string) {
+    const k = SPEED_CURVES.find((x) => x.id === id);
+    this.store.setClip(c.id, k ? { curve: structuredClone(k.pts), curveName: k.id } : { curve: null, curveName: '' });
+  }
+  curvePts(c: Clip) {
+    const p = c.curve ?? []; const mx = Math.max(...p.map((x) => x[1]), 1);
+    return p.map(([x, y]) => `${(x * 100).toFixed(1)},${(29 - (y / mx) * 27).toFixed(1)}`).join(' ');
+  }
+  setEcho(c: Clip, k: string) { this.store.setClip(c.id, { echo: k ? { kind: k as 'room', mix: c.echo?.mix ?? 40 } : null }); }
+  setBg(p: Partial<Background>) { this.store.update((d) => { d.background = { ...(d.background ?? defaultBackground()), ...p }; }, 'bg' + Object.keys(p).join()); }
+  kind = computed(() => { const c = this.c(); if (c && this.store.track(c.track)?.kind === 'audio') return 'audio'; return this.media()?.kind ?? 'video'; });
   curTrack = computed(() => trackOf(this.store.doc(), this.store.curTrackId()));
   titleLines = computed(() => (this.t()?.text ?? '').split('|').map((x) => x.trim()));
   card = computed(() => {

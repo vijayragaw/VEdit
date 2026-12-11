@@ -38,6 +38,19 @@ function enterFrames(k: string | undefined): Keyframe[] {
     case 'zout': return [{ transform: 'scale(1.8)', opacity: 0 }, { transform: 'none', opacity: 1 }];
     case 'blur': return [{ filter: 'blur(8px)', opacity: 0 }, { filter: 'none', opacity: 1 }];
     case 'bounce': return [{ transform: 'translateY(-18px)', opacity: 0 }, { transform: 'translateY(4px)', opacity: 1, offset: 0.6 }, { transform: 'none', opacity: 1 }];
+    case 'pop': case 'elastic': return [{ transform: 'scale(.3)', opacity: 0 }, { transform: 'scale(1.15)', opacity: 1, offset: 0.6 }, { transform: 'none', opacity: 1 }];
+    case 'drop': return [{ transform: 'translateY(-30px)', opacity: 0 }, { transform: 'none', opacity: 1, offset: 0.5 }, { transform: 'translateY(-8px)', offset: 0.7 }, { transform: 'none', opacity: 1 }];
+    case 'slam': return [{ transform: 'scale(3)', opacity: 0 }, { transform: 'scale(1)', opacity: 1, offset: 0.45 }, { transform: 'translateX(3px)', offset: 0.6 }, { transform: 'none', opacity: 1 }];
+    case 'spin': return [{ transform: 'rotate(-110deg) scale(.4)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+    case 'flip': return [{ transform: 'scaleY(0)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+    case 'stretch': return [{ transform: 'scale(2.6,.6)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+    case 'wave': return [{ transform: 'translateY(16px)', opacity: 0 }, { transform: 'translateY(-4px)', opacity: 1, offset: 0.7 }, { transform: 'none', opacity: 1 }];
+    case 'scatter': return [{ transform: 'translate(-30px,20px) rotate(-40deg)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+    case 'split': return [{ transform: 'translateX(-30px)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+    case 'wipe': return [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }];
+    case 'shake': return [{ transform: 'translateX(-6px)', opacity: 0 }, { transform: 'translateX(5px)', opacity: 1, offset: 0.3 }, { transform: 'translateX(-3px)', offset: 0.6 }, { transform: 'none', opacity: 1 }];
+    case 'glow': return [{ filter: 'brightness(3) blur(2px)', opacity: 0 }, { filter: 'none', opacity: 1 }];
+    case 'flicker': return [{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 0.2, offset: 0.35 }, { opacity: 1, offset: 0.5 }, { opacity: 0.2, offset: 0.65 }, { opacity: 1 }];
     case 'none': return [{ opacity: 1 }, { opacity: 1 }];
     default: return [{ opacity: 0 }, { opacity: 1 }];
   }

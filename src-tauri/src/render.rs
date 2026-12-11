@@ -116,6 +116,54 @@ pub struct RClip {
     pub key: Option<RChroma>, // green screen
     pub mask_png: String,     // shape mask drawn by the editor (white = shown), in picture space
     pub blend: String,        // "" (normal) | screen | overlay | multiply | lighten | darken | add | softlight | difference
+    pub reverse: bool,        // plays backwards (sound too)
+    pub freeze: bool,         // one still frame (the in point) for the whole clip, no sound
+    pub curve: Vec<f64>,      // speed curve: source seconds per second for each equal part of the clip (empty = none)
+    pub denoise: f64,         // 0..100 sound clean-up
+    pub echo: Option<REcho>,  // room / hall / echo
+    pub cut: f64,             // timeline seconds cut off the start of a reversed / frozen / curved clip (range export)
+    pub full_len: f64,        // its whole length before a range export cut it (0 = length)
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct REcho {
+    pub kind: String, // room | hall | echo
+    pub mix: f64,     // 0..100
+}
+
+fn special(c: &RClip) -> bool { c.kind != "image" && !c.looped && (c.freeze || c.reverse || c.curve.len() > 1) }
+
+/// FFmpeg filter for the sound clean-up and space of a clip ("" when off).
+fn sound_fx(c: &RClip) -> String {
+    let mut s = String::new();
+    if c.denoise > 0.5 {
+        s += &format!(",afftdn=nr={}:nf=-40", n(6.0 + 0.24 * c.denoise.clamp(0.0, 100.0)));
+    }
+    if let Some(e) = c.echo.as_ref().filter(|e| e.mix > 0.5) {
+        let m = (e.mix / 100.0).clamp(0.0, 1.0);
+        let d = |v: &[f64]| v.iter().map(|x| n(x * m)).collect::<Vec<_>>().join("|");
+        s += &match e.kind.as_str() {
+            "hall" => format!(",aecho=0.8:0.9:110|220|340:{}", d(&[0.5, 0.35, 0.2])),
+            "echo" => format!(",aecho=0.8:0.9:420|840:{}", d(&[0.45, 0.2])),
+            _ => format!(",aecho=0.8:0.9:35|60|90:{}", d(&[0.35, 0.25, 0.15])),
+        };
+    }
+    s
+}
+
+/// setpts expression for a speed curve: input time (source seconds) -> output time (timeline seconds).
+fn curve_setpts(v: &[f64], len: f64) -> String {
+    let k = v.len();
+    let d = len / k as f64;
+    let mut s0 = vec![0.0f64; k + 1];
+    for i in 0..k { s0[i + 1] = s0[i] + d * v[i]; }
+    // beyond the last step the last speed goes on
+    let mut e = format!("{}+(T-{})/{}", n(len), n(s0[k]), n(v[k - 1]));
+    for i in (0..k).rev() {
+        e = format!("if(lt(T,{}),{}+(T-{})/{},{})", n(s0[i + 1]), n(d * i as f64), n(s0[i]), n(v[i]), e);
+    }
+    format!("setpts='({e})/TB'")
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -344,6 +392,7 @@ impl Default for RClip {
             pip: false, box_x: 0.5, box_y: 0.5, box_w: 0.4, box_ar: 0.0, vol_pts: vec![], src_dur: 0.0,
             keys: vec![], anim_in: None, anim_out: None, anim_loop: None, alpha: false,
             crop: None, rot: 0, flip_h: false, flip_v: false, key: None, mask_png: String::new(), blend: String::new(),
+            reverse: false, freeze: false, curve: vec![], denoise: 0.0, echo: None, cut: 0.0, full_len: 0.0,
         }
     }
 }
@@ -400,6 +449,10 @@ pub struct RenderRequest {
     pub beat_phase: f64,  // time of one beat
     #[serde(default)]
     pub loudnorm: bool, // YouTube loudness: -14 LUFS, peaks below -1.5 dB
+    #[serde(default)]
+    pub bitrate_k: u32, // video bitrate in kbit/s (0 = use crf quality)
+    #[serde(default)]
+    pub background_png: String, // picture behind the clips (colour, gradient or pattern drawn by the editor)
 }
 
 /// An effect over all the video for a stretch of time (src/app/core/effects.ts).
@@ -436,7 +489,7 @@ impl Default for RenderRequest {
     fn default() -> Self {
         RenderRequest {
             id: String::new(), name: String::new(), output: String::new(), width: 1920, height: 1080, fps: 30, start: 0.0, end: 0.0,
-            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None, fx: vec![], beat_period: 0.0, beat_phase: 0.0, loudnorm: false,
+            encoder: "libx264".into(), crf: 20, audio_bitrate_k: 192, still: false, global_fade: 0.0, clips: vec![], overlays: vec![], visualizer: None, fx: vec![], beat_period: 0.0, beat_phase: 0.0, loudnorm: false, bitrate_k: 0, background_png: String::new(),
         }
     }
 }
@@ -466,7 +519,11 @@ pub fn clip_to_range(c: &RClip, rs: f64, re: f64) -> Option<RClip> {
     let src_cut = cut_head * speed_of(c);
     o.start = s - rs;
     o.length = e - s;
-    if c.looped && c.region > 0.0 {
+    if special(c) {
+        // the whole clip is made, then the part outside the range is cut off its picture and sound
+        if o.full_len <= 0.0 { o.full_len = c.length; }
+        o.cut = c.cut + cut_head;
+    } else if c.looped && c.region > 0.0 {
         o.lead = (c.lead + src_cut) % c.region;
     } else {
         o.in_point = c.in_point + src_cut;
@@ -604,10 +661,24 @@ fn add_input(pre: &mut Vec<String>, count: &mut usize, opts: &[String], path: &s
     *count - 1
 }
 
-pub fn encoder_args(enc: &str, crf: u32, still: bool) -> Vec<String> {
+pub fn encoder_args(enc: &str, crf: u32, still: bool) -> Vec<String> { encoder_args_b(enc, crf, still, 0) }
+
+/// With a bitrate (kbit/s) the file size is predictable (WhatsApp, upload limits); otherwise quality decides.
+pub fn encoder_args_b(enc: &str, crf: u32, still: bool, kbps: u32) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     if still {
         return s(&["-c:v", "png"]);
+    }
+    if kbps > 0 {
+        let (b, mx, buf) = (format!("{kbps}k"), format!("{}k", kbps * 3 / 2), format!("{}k", kbps * 2));
+        let mut v = match enc {
+            "h264_nvenc" => s(&["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-pix_fmt", "yuv420p"]),
+            "h264_qsv" => s(&["-c:v", "h264_qsv", "-pix_fmt", "nv12"]),
+            "h264_amf" => s(&["-c:v", "h264_amf", "-quality", "quality", "-rc", "vbr_peak", "-pix_fmt", "yuv420p"]),
+            _ => s(&["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]),
+        };
+        v.extend(["-b:v".into(), b, "-maxrate".into(), mx, "-bufsize".into(), buf]);
+        return v;
     }
     let q = crf.to_string();
     match enc {
@@ -1113,7 +1184,12 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         }
     }
 
-    g.push(format!("color=c=black:s={w}x{h}:r={fps}:d={},format=yuv420p[base]", n(dur)));
+    if req.background_png.is_empty() {
+        g.push(format!("color=c=black:s={w}x{h}:r={fps}:d={},format=yuv420p[base]", n(dur)));
+    } else {
+        let bi = add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(dur + 0.5)], &req.background_png);
+        g.push(format!("[{bi}:v]scale={w}:{h},setsar=1,fps={fps},format=yuv420p,trim=duration={},setpts=PTS-STARTPTS[base]", n(dur)));
+    }
     let mut cur = "base".to_string();
     let mut overlay_inputs: Vec<(usize, &ROverlay)> = vec![];
     // Pieces of the picture are placed on whole frames: [start, end) on the frame grid, so pieces that
@@ -1148,6 +1224,21 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
             let idx = add_input(&mut pre, &mut count, &["-loop".into(), "1".into(), "-framerate".into(), fps.to_string(), "-t".into(), n(c.length + ext + 0.2)], &c.path);
             first_input.insert(ci, idx);
             chain = format!("[{idx}:v]{norm}");
+        } else if special(c) {
+            // backwards, a still frame or a speed curve: the whole clip is made, then cut to the range
+            let idx = add_input(&mut pre, &mut count, &[], &c.path);
+            first_input.insert(ci, idx);
+            let full = if c.full_len > 0.0 { c.full_len } else { c.length };
+            let body = if c.freeze {
+                format!("trim=start={}:duration={},setpts=PTS-STARTPTS,trim=end_frame=1", n(c.in_point), n(2.0 / fpsf))
+            } else if c.reverse {
+                format!("trim=start={}:duration={},setpts=PTS-STARTPTS,reverse{}", n(c.in_point), n(full * sp), if (sp - 1.0).abs() > 1e-4 { format!(",setpts=(PTS-STARTPTS)/{}", n(sp)) } else { String::new() })
+            } else {
+                let srcn: f64 = c.curve.iter().map(|v| v * full / c.curve.len() as f64).sum::<f64>() + ext * c.curve[c.curve.len() - 1];
+                format!("trim=start={}:duration={},setpts=PTS-STARTPTS,{}", n(c.in_point), n(srcn), curve_setpts(&c.curve, full))
+            };
+            chain = format!("[{idx}:v]{body},tpad=stop_mode=clone:stop_duration={},trim=start={}:duration={},setpts=PTS-STARTPTS,{norm}",
+                n(full + ext + 0.5), n(c.cut), n(c.length + ext));
         } else {
             // footage after the out point for the transition into the next clip
             let mut real = ext;
@@ -1399,22 +1490,27 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         let mut mix = vec!["[a_base]".to_string()];
         for (ci, c) in clips.iter().enumerate() {
             let usable = c.audio_on && (c.kind == "audio" || (c.kind == "video" && c.has_audio));
-            if !usable || c.volume <= 0.001 {
-                continue;
+            if !usable || c.volume <= 0.001 || (special(c) && !c.reverse) {
+                continue; // a still frame or a speed curve has no sound
             }
             let idx = if c.kind == "audio" { add_input(&mut pre, &mut count, &[], &c.path) } else { match first_input.get(&ci) { Some(i) => *i, None => continue } };
             let sp = speed_of(c);
             let total = c.length * sp;
             let region = if c.region > 0.0 { c.region } else { total };
             let mut chain = format!("[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo");
-            if c.looped && total > region - c.lead + 1e-3 {
+            if special(c) {
+                let full = if c.full_len > 0.0 { c.full_len } else { c.length };
+                chain += &format!(",atrim=start={}:duration={},asetpts=PTS-STARTPTS,areverse{},atrim=start={}:duration={},asetpts=PTS-STARTPTS",
+                    n(c.in_point), n(full * sp), atempo_chain(sp), n(c.cut), n(c.length));
+            } else if c.looped && total > region - c.lead + 1e-3 {
                 chain += &format!(",atrim=start={}:duration={},asetpts=PTS-STARTPTS,aloop=loop=-1:size={},atrim=start={}:duration={},asetpts=PTS-STARTPTS",
                     n(c.in_point), n(region), (region * 48000.0).ceil() as u64 + 2400, n(c.lead), n(total));
             } else {
                 let st = if c.looped { c.in_point + c.lead } else { c.in_point };
                 chain += &format!(",atrim=start={}:duration={},asetpts=PTS-STARTPTS", n(st), n(total));
             }
-            chain += &atempo_chain(sp);
+            if !special(c) { chain += &atempo_chain(sp); }
+            chain += &sound_fx(c);
             if !c.vol_pts.is_empty() {
                 chain += &format!(",volume='{}':eval=frame", envelope_expr(&c.vol_pts));
             }
@@ -1456,7 +1552,7 @@ pub fn build_plan(req: &RenderRequest) -> Result<Plan, String> {
         post.extend(["-map".into(), "[aout]".into(), "-t".into(), n(dur)]);
     }
     let enc = if req.encoder == "auto" { "libx264" } else { req.encoder.as_str() };
-    post.extend(encoder_args(enc, req.crf, req.still));
+    post.extend(encoder_args_b(enc, req.crf, req.still, req.bitrate_k));
     if !req.still {
         post.extend(["-r".into(), fps.to_string(), "-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", req.audio_bitrate_k), "-ar".into(), "48000".into(), "-ac".into(), "2".into(), "-movflags".into(), "+faststart".into()]);
     }
@@ -1976,6 +2072,55 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut log = String::new();
         run_render(req, dir, &cancel, &slot, &|_| {}, &mut log).map_err(|e| format!("{e}\n{log}"))
+    }
+
+    /// brightness (0..255) of the frame at `t` seconds
+    fn luma_at(path: &str, t: f64) -> u8 {
+        let o = Command::new(ffmpeg::ffmpeg()).args(["-v", "error", "-ss", &format!("{t}"), "-i", path, "-frames:v", "1", "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"]).output().unwrap();
+        *o.stdout.first().unwrap_or(&0)
+    }
+
+    #[test]
+    fn real_render_reverse_freeze_curve_sound_background_bitrate() {
+        if ffmpeg::version().is_none() {
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("vedit-240-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = |n: &str| d.join(n).to_string_lossy().into_owned();
+        // a video that gets brighter every frame, with a tone
+        ff(&["-f", "lavfi", "-i", "color=c=black:size=160x90:rate=25:duration=4,geq=lum='min(250,N*2.5)':cb=128:cr=128",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", &p("ramp.mp4")]);
+        ff(&["-f", "lavfi", "-i", "color=c=0x5b2a86:size=160x90", "-frames:v", "1", &p("bg.png")]);
+        // reversed: starts bright, ends dark; sound reversed and cleaned
+        let mut r = clip("video", &p("ramp.mp4"), 0, 0.0, 3.0);
+        r.reverse = true; r.has_audio = true; r.audio_on = true; r.denoise = 50.0; r.echo = Some(REcho { kind: "hall".into(), mix: 60.0 });
+        // a still frame for 1 s (from 2 s in)
+        let mut f = clip("video", &p("ramp.mp4"), 0, 3.0, 1.0);
+        f.freeze = true; f.in_point = 2.0; f.has_audio = true; f.audio_on = true;
+        // speed curve, slow in the middle; then a gap that shows the background
+        let mut c = clip("video", &p("ramp.mp4"), 0, 4.0, 2.0);
+        c.curve = vec![1.6, 1.6, 1.6, 0.3, 0.3, 1.6, 1.6, 0.6];
+        let req = RenderRequest { id: "s240".into(), output: p("o.mp4"), width: 160, height: 90, fps: 25, end: 7.0, bitrate_k: 800,
+            background_png: p("bg.png"), clips: vec![r.clone(), f, c], ..Default::default() };
+        let plan = build_plan(&req).unwrap();
+        assert!(plan.graph.contains(",reverse") && plan.graph.contains("areverse") && plan.graph.contains("afftdn") && plan.graph.contains("aecho"), "{}", plan.graph);
+        assert!(plan.graph.contains("setpts='(if(lt(T,"), "curve");
+        assert!(plan.post.iter().any(|a| a == "800k"), "bitrate");
+        run(&req, &d).unwrap();
+        let out = p("o.mp4");
+        let info = crate::media::probe(&out).unwrap();
+        assert!((info.duration - 7.0).abs() < 0.2, "length {}", info.duration);
+        let (a, b) = (luma_at(&out, 0.1), luma_at(&out, 2.8));
+        assert!(a > b + 80, "reversed: start {a} should be much brighter than end {b}");
+        let (f1, f2) = (luma_at(&out, 3.1), luma_at(&out, 3.9));
+        assert!((f1 as i32 - f2 as i32).abs() < 6, "frozen: {f1} vs {f2}");
+        assert!(luma_at(&out, 6.5) > 20, "background shows after the clips");
+        // a range export that starts inside the reversed clip keeps the same frames
+        let req2 = RenderRequest { id: "s240b".into(), output: p("o2.mp4"), start: 1.0, end: 3.0, clips: vec![r], width: 160, height: 90, fps: 25, ..Default::default() };
+        run(&req2, &d).unwrap();
+        let (x, y) = (luma_at(&p("o2.mp4"), 0.1) as i32, luma_at(&out, 1.1) as i32);
+        assert!((x - y).abs() < 12, "range cut of a reversed clip: {x} vs {y}");
     }
 
     #[test]

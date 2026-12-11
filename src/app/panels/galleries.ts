@@ -6,9 +6,12 @@ import { Icon } from '../ui/icons';
 import { TransPicker } from './transition-picker';
 import { FX, FX_GROUPS, FxDef, applyFx } from '../core/effects';
 import { TplShelf } from '../ui/templates-ui';
+import { TitleSeg } from '../core/models';
+import { TextFxKind, defaultTextFx } from '../core/textfx';
+const fx = (k: TextFxKind, p: object = {}) => ({ ...defaultTextFx(k), ...p });
 
 /* ------------------------------------------------------------------ Text */
-interface TextPreset { name: string; text: string; st: Partial<LyricStyle> }
+interface TextPreset { name: string; text: string; st: Partial<LyricStyle>; segs?: TitleSeg[]; anim?: boolean; len?: number }
 const TEXT_PRESETS: TextPreset[] = [
   { name: 'Simple', text: 'Title', st: { font: 'Poppins', bold: true, color: '#ffffff', shadow: 40 } },
   { name: 'Bold outline', text: 'BIG TITLE', st: { font: 'Anton', bold: false, color: '#ffffff', outlineColor: '#000000', outlineWidth: 4, shadow: 20, letterSpacing: 2 } },
@@ -22,6 +25,32 @@ const TEXT_PRESETS: TextPreset[] = [
   { name: 'Handwritten', text: 'Note', st: { font: 'Caveat', bold: true, color: '#ffffff', shadow: 30, size: 110, enter: 'wordup' } },
   { name: 'Lower third', text: 'Singer name', st: { font: 'Lato', bold: true, color: '#ffffff', box: '#d1495bdd', shadow: 0, size: 55, x: 22, y: 86, enter: 'left' } },
   { name: 'Credits', text: 'Music | Lyrics | Singer', st: { font: 'Raleway', bold: false, color: '#ffffff', size: 55, lineSpacing: 170, shadow: 40, enter: 'up', enterDur: 0.8 } },
+  // ---- animated designs: a way in, a way out and sometimes a text effect, ready to use
+  { anim: true, name: 'Beat drop', text: 'DROP', st: { font: 'Anton', color: '#ffffff', outlineColor: '#000000', outlineWidth: 4, shadow: 40, size: 160, enter: 'slam', enterDur: 0.6, exit: 'scatter', exitDur: 0.6 } },
+  { anim: true, name: 'Pop title', text: 'Pop!', st: { font: 'Bungee', color: '#ffeb3b', outlineColor: '#d50000', outlineWidth: 5, shadow: 30, size: 130, enter: 'pop', enterDur: 0.6, exit: 'pop', exitDur: 0.4 } },
+  { anim: true, name: 'Bouncing drop', text: 'Song title', st: { font: 'Fredoka', bold: true, color: '#ffffff', shadow: 50, size: 110, enter: 'drop', enterDur: 1.1, exit: 'drop', exitDur: 0.7 } },
+  { anim: true, name: 'Word wave', text: 'Sing along with me', st: { font: 'Poppins', bold: true, color: '#ffffff', shadow: 50, size: 90, enter: 'wave', enterDur: 1.2, exit: 'fade', exitDur: 0.5 } },
+  { anim: true, name: 'Neon sign', text: 'Night Song', st: { font: 'Monoton', color: '#ffe4f7', shadowColor: '#ff2d95', shadow: 100, size: 110, enter: 'flicker', enterDur: 1.4, exit: 'flicker', exitDur: 0.8 } },
+  { anim: true, name: 'Glow in', text: 'நிலவே', st: { font: 'Baloo Thambi 2', bold: true, color: '#fff7d6', shadowColor: '#ffb300', shadow: 70, size: 120, enter: 'glow', enterDur: 1.2, exit: 'blur', exitDur: 0.8 } },
+  { anim: true, name: 'Handwriting wipe', text: 'With love…', st: { font: 'Great Vibes', color: '#ffffff', shadow: 50, size: 130, enter: 'wipe', enterDur: 1.6, exit: 'wipe', exitDur: 1 } },
+  { anim: true, name: 'Gathering words', text: 'Every word comes home', st: { font: 'Montserrat', bold: true, color: '#ffffff', shadow: 50, size: 80, enter: 'scatter', enterDur: 1.3, exit: 'scatter', exitDur: 0.9 } },
+  { anim: true, name: 'Split slide', text: 'LEFT RIGHT LEFT', st: { font: 'Oswald', bold: true, color: '#ffffff', letterSpacing: 4, shadow: 40, size: 95, enter: 'split', enterDur: 0.9, exit: 'split', exitDur: 0.7 } },
+  { anim: true, name: 'Spin words', text: 'Round and round', st: { font: 'Righteous', color: '#80deea', shadow: 50, size: 95, enter: 'spin', enterDur: 1.1, exit: 'spin', exitDur: 0.8 } },
+  { anim: true, name: 'Flip cards', text: 'FLIP IT', st: { font: 'Bebas Neue', color: '#ffffff', box: '#e53935ee', shadow: 0, size: 100, letterSpacing: 6, enter: 'flip', enterDur: 1, exit: 'fade', exitDur: 0.5 } },
+  { anim: true, name: 'Rubber band', text: 'Boing', st: { font: 'Lilita One', color: '#ff9100', outlineColor: '#3e2723', outlineWidth: 4, shadow: 30, size: 140, enter: 'elastic', enterDur: 1.2, exit: 'pop', exitDur: 0.4 } },
+  { anim: true, name: 'Wide stretch', text: 'CINEMA', st: { font: 'Cinzel', bold: true, color: '#f5e6c8', letterSpacing: 14, shadow: 60, size: 100, enter: 'stretch', enterDur: 1.4, exit: 'fade', exitDur: 1 } },
+  { anim: true, name: 'Shaky hit', text: 'BOOM', st: { font: 'Russo One', color: '#ffffff', outlineColor: '#000000', outlineWidth: 4, shadow: 40, size: 150, enter: 'shake', enterDur: 0.8, exit: 'drop', exitDur: 0.6 } },
+  { anim: true, name: 'Dust away', text: 'மறந்துவிடு', st: { font: 'Arima', bold: true, color: '#ffffff', shadow: 40, size: 110, enter: 'fade', enterDur: 0.8, exit: 'none', fxOut: fx('dust', { dur: 1.6 }) } },
+  { anim: true, name: 'Rose petals', text: 'Kadhal', st: { font: 'Great Vibes', color: '#ffd1dc', shadowColor: '#880e4f', shadow: 60, size: 140, enter: 'none', fxIn: fx('petals', { dur: 1.6 }), exit: 'none', fxOut: fx('petals', { dur: 1.6 }) } },
+  { anim: true, name: 'Jasmine', text: 'மல்லிகை', st: { font: 'Baloo Thambi 2', bold: true, color: '#ffffff', shadow: 50, size: 120, enter: 'none', fxIn: fx('petals', { flower: 'jasmine', dur: 1.5 }), exit: 'fade', exitDur: 0.8 } },
+  { anim: true, name: 'Golden sparkles', text: 'Celebration', st: { font: 'Playfair Display', bold: true, color: '#ffd54a', shadow: 50, size: 110, enter: 'none', fxIn: fx('sparkles', { dur: 1.3, color: '#fff3b0' }), exit: 'none', fxOut: fx('sparkles', { dur: 1.2, color: '#fff3b0' }) } },
+  { anim: true, name: 'Smoke out', text: 'Gone', st: { font: 'Cinzel', bold: true, color: '#eeeeee', shadow: 40, size: 130, enter: 'blur', enterDur: 1, exit: 'none', fxOut: fx('smoke', { dur: 2 }) } },
+  { anim: true, name: 'Fire title', text: 'NERUPPU', st: { font: 'Anton', color: '#ffcc80', outlineColor: '#3e0000', outlineWidth: 3, shadowColor: '#ff3d00', shadow: 80, size: 140, enter: 'slam', enterDur: 0.6, exit: 'none', fxOut: fx('fire', { dur: 1.8 }) } },
+  { anim: true, name: 'Typewriter', text: 'Once upon a time', st: { font: 'Kalam', color: '#ffffff', shadow: 30, size: 80, enter: 'none', fxIn: fx('typewriter'), exit: 'fade', exitDur: 0.6 } },
+  { anim: true, name: 'Song card', text: 'Song name | Singer · Music', len: 5, segs: [{ delay: 0, enter: 'pop' }, { delay: 0.8, enter: 'wipe' }],
+    st: { font: 'Baloo Thambi 2', bold: true, color: '#ffd54a', line2Color: '#ffffff', shadow: 50, size: 110, lineSpacing: 150, enterDur: 0.8, exit: 'fade', exitDur: 0.8 } },
+  { anim: true, name: 'Three-line credits', text: 'Music: … | Lyrics: … | Singer: …', len: 6, segs: [{ delay: 0, enter: 'right' }, { delay: 0.6, enter: 'right' }, { delay: 1.2, enter: 'right' }],
+    st: { font: 'Raleway', bold: true, color: '#ffffff', size: 55, lineSpacing: 170, shadow: 40, x: 25, enterDur: 0.7, exit: 'left', exitDur: 0.7 } },
 ];
 
 @Component({
@@ -32,10 +61,19 @@ const TEXT_PRESETS: TextPreset[] = [
     <ve-tpl-shelf [kinds]="['title', 'text']" hint="Select a text and Save as template to keep its design. Click a template to add it." />
     <p class="mute small" style="margin-top:0">Click a style to add text at the playhead. Change the words, font and colours on the right.</p>
     <div class="grid">
-      @for (p of presets; track p.name) {
+      @for (p of still; track p.name) {
         <button type="button" class="tile" (click)="add(p)" [title]="'Add ' + p.name">
           <span class="pv" [style]="css(p)">{{ p.text.split('|')[0] }}</span>
           <span class="nm">{{ p.name }}</span>
+        </button>
+      }
+    </div>
+    <div class="sec2">Animated <span class="mute small">(point at one to see it move)</span></div>
+    <div class="grid">
+      @for (p of moving; track p.name) {
+        <button type="button" class="tile" (click)="add(p)" [title]="'Add ' + p.name" (pointerenter)="play($event, p)">
+          <span class="pv"><span class="tx" [style]="css(p)">{{ p.text.split('|')[0] }}</span></span>
+          <span class="nm">▶ {{ p.name }}</span>
         </button>
       }
     </div>
@@ -47,11 +85,39 @@ const TEXT_PRESETS: TextPreset[] = [
     .pv{height:64px;display:grid;place-items:center;background:linear-gradient(135deg,#2b2d42,#1a1b26);font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 6px}
     .nm{font-size:11px;color:var(--ink2);padding:0 8px 7px}
     .tile:hover .pv{filter:brightness(1.2)}
+    .tx{display:inline-block}
+    .sec2{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:14px 0 6px}
   `],
 })
 export class TextGallery {
   store = inject(Store);
   presets = TEXT_PRESETS;
+  still = TEXT_PRESETS.filter((p) => !p.anim);
+  moving = TEXT_PRESETS.filter((p) => p.anim);
+  /** a quick look at the way in when the mouse comes over a tile */
+  play(e: PointerEvent, p: TextPreset) {
+    const el = (e.currentTarget as HTMLElement).querySelector('.tx') as HTMLElement | null;
+    const k = p.segs?.[0]?.enter || p.st.enter || (p.st.fxIn ? 'blur' : 'fade');
+    const f: Record<string, Keyframe[]> = {
+      slam: [{ transform: 'scale(3)', opacity: 0 }, { transform: 'scale(1)', opacity: 1, offset: 0.5 }, { transform: 'translateX(3px)', offset: 0.7 }, { transform: 'none' }],
+      pop: [{ transform: 'scale(.3)', opacity: 0 }, { transform: 'scale(1.15)', opacity: 1, offset: 0.6 }, { transform: 'none' }],
+      drop: [{ transform: 'translateY(-40px)', opacity: 0 }, { transform: 'none', opacity: 1, offset: 0.5 }, { transform: 'translateY(-10px)', offset: 0.7 }, { transform: 'none' }],
+      flicker: [{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 0.2, offset: 0.4 }, { opacity: 1 }],
+      wipe: [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }],
+      spin: [{ transform: 'rotate(-120deg) scale(.4)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      flip: [{ transform: 'scaleY(0)' }, { transform: 'none' }],
+      stretch: [{ transform: 'scale(2.6,.6)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      elastic: [{ transform: 'scaleX(.2)' }, { transform: 'scaleX(1.3)', offset: 0.4 }, { transform: 'scaleX(.9)', offset: 0.7 }, { transform: 'none' }],
+      shake: [{ transform: 'translateX(-8px)' }, { transform: 'translateX(6px)', offset: 0.3 }, { transform: 'translateX(-3px)', offset: 0.6 }, { transform: 'none' }],
+      scatter: [{ transform: 'translate(-40px,25px) rotate(-40deg)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      split: [{ transform: 'translateX(-40px)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      wave: [{ transform: 'translateY(18px)', opacity: 0 }, { transform: 'translateY(-4px)', opacity: 1, offset: 0.7 }, { transform: 'none' }],
+      glow: [{ filter: 'brightness(3) blur(3px)', opacity: 0 }, { filter: 'none', opacity: 1 }],
+      right: [{ transform: 'translateX(-30px)', opacity: 0 }, { transform: 'none', opacity: 1 }],
+      blur: [{ filter: 'blur(8px)', opacity: 0 }, { filter: 'none', opacity: 1 }],
+    };
+    el?.animate(f[k] ?? [{ opacity: 0 }, { opacity: 1 }], { duration: 800, easing: 'ease-out' });
+  }
   css(p: TextPreset) {
     const s = p.st;
     const shadow = (s.shadow ?? 30) > 0 ? `text-shadow:0 0 ${Math.round(((s.shadow ?? 30) / 100) * 12)}px ${s.shadowColor ?? '#000'};` : '';
@@ -61,7 +127,8 @@ export class TextGallery {
   }
   add(p: TextPreset) {
     const id = this.store.addTitle('text', p.text);
-    this.store.setTitleStyle(id, p.st);
+    this.store.setTitleStyle(id, structuredClone(p.st));
+    if (p.segs || p.len) this.store.update((d) => { const t = d.titles.find((x) => x.id === id); if (!t) return; if (p.segs) t.segs = structuredClone(p.segs); if (p.len) t.end = +(t.start + p.len).toFixed(2); });
     this.store.showTitle.set(id);
   }
 }

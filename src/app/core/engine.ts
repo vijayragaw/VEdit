@@ -1,3 +1,5 @@
+import { drawBackground } from './background';
+import type { Background } from './models';
 /**
  * Live preview: draws the composed frame on a canvas and keeps the audio of every clip in step.
  * Idle = no animation frames are scheduled (keeps the app light).
@@ -279,10 +281,18 @@ export class Engine {
       const e = this.elFor(c, m);
       if (!e) continue;
       const tr = d.tracks.find((x) => x.id === c.track);
-      const wantSound = c.audioOn && t < c.start + c.length;
+      // reversed, frozen and speed-curve clips play no sound in the player (the export has it for reverse)
+      const special = !c.loop && (!!c.freeze || !!c.reverse || !!(c.curve && c.curve.length > 1));
+      const wantSound = c.audioOn && t < c.start + c.length && !special;
       e.muted = !wantSound || !!tr?.muted;
       e.volume = clamp(c.volume * envelopeAt(c.volPts, t - c.start) * this.fadeFactor(c, t) * this.master);
       const src = this.srcTime(c, t, all);
+      if (src.rate <= 0) {
+        // backwards or a still frame: the element stays paused and is moved to the right frame
+        if (!e.paused) e.pause();
+        if (active && e.readyState >= 1 && Math.abs(e.currentTime - src.t) > 0.04) e.currentTime = src.t;
+        continue;
+      }
       if (Math.abs(e.playbackRate - src.rate * this.rate) > 1e-3) e.playbackRate = clamp(src.rate * this.rate, 0.0625, 16);
       if (active) {
         const want = src.t;
@@ -342,13 +352,12 @@ export class Engine {
     const [W, H] = this.size();
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     ctx.globalAlpha = 1; ctx.filter = 'none';
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, W, H);
     const d = this.store.doc();
+    this.paintBackground(ctx, d.background, W, H);
     this.hits = [];
     const all = this.clipsNow();
     const vis = all
-      .filter((c) => d.media.find((m) => m.id === c.mediaId)?.kind !== 'audio')
+      .filter((c) => d.media.find((m) => m.id === c.mediaId)?.kind !== 'audio' && d.tracks.find((x) => x.id === c.track)?.kind !== 'audio')
       .sort((a, b) => layerOf(d, a.track) - layerOf(d, b.track) || a.start - b.start);
     for (const c of vis) {
       const m = d.media.find((x) => x.id === c.mediaId);
@@ -378,6 +387,19 @@ export class Engine {
     for (const f of d.fx ?? []) if (f.on !== false && t >= f.start && t < f.end) applyFx(ctx, f, t, W, H, this.store.beatGrid());
     this.drawOverlays(ctx, t, W, H);
     this.onDrawn?.();
+  }
+
+  /** colour / gradient / pattern behind the clips, drawn once per change */
+  private bgCache: { key: string; c: HTMLCanvasElement } | null = null;
+  private paintBackground(ctx: CanvasRenderingContext2D, b: Background | null | undefined, W: number, H: number) {
+    if (!b?.on) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); return; }
+    const key = JSON.stringify(b) + W + 'x' + H;
+    if (this.bgCache?.key !== key) {
+      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      drawBackground(c.getContext('2d')!, b, W, H);
+      this.bgCache = { key, c };
+    }
+    ctx.drawImage(this.bgCache.c, 0, 0);
   }
 
   private layers: HTMLCanvasElement[] = [];

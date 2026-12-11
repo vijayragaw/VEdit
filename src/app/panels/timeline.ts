@@ -1,3 +1,4 @@
+import { Dialogs } from '../ui/dialog';
 import { Component, ElementRef, HostListener, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { PickBase, Store } from '../core/store';
 import { MenuItem, Menus } from '../ui/menu';
@@ -27,7 +28,9 @@ type Drag =
   | { kind: 'short'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
   | { kind: 'fx'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
   | { kind: 'title'; mode: 'move' | 'l' | 'r'; id: string; x0: number; start0: number; end0: number }
-  | { kind: 'ruler' };
+  | { kind: 'ruler' }
+  | { kind: 'marker'; id: string; x0: number; t0: number; moved: boolean }
+  | { kind: 'fade'; id: string; side: 'in' | 'out'; x0: number; v0: number };
 
 @Component({
   selector: 've-timeline',
@@ -49,6 +52,7 @@ type Drag =
     <button class="ib" [class.on]="settings.beatShow()" (click)="settings.setBeatShow(!settings.beatShow())" [title]="'Beats: marks on the ruler, and snap cuts and transitions to the beat' + (bpm() ? ' (' + bpm() + ' BPM)' : '')" aria-label="Beat marks"><ve-icon name="beat" /></button>
     <button class="ib" [class.on]="store.moveWithSong()" (click)="store.moveWithSong.set(!store.moveWithSong())" title="Lyrics follow cuts: when you cut or paste music, lyrics, text and Shorts after that point move with the song" aria-label="Lyrics follow cuts"><ve-icon name="lyrics" /></button>
     <button class="ib" [class.on]="store.snapOn()" (click)="store.snapOn.set(!store.snapOn())" title="Snap to edges and playhead" aria-label="Snap"><ve-icon name="magnet" /></button>
+    <button class="ib mkb" (click)="addMarker()" (contextmenu)="markersMenu($event)" title="Add a marker with a note at the playhead (M). Right-click: list of markers, YouTube chapters" aria-label="Add marker">◆</button>
     <button class="ib txt" [class.on]="settings.flag('clipsStop')" (click)="settings.setFlag('clipsStop', !settings.flag('clipsStop'))" title="Clips stop at each other: moving or trimming stops at the next clip, no overlap (hold Alt to pass through)" aria-label="Clips stop at each other">⇤|</button>
     <button class="sm ghost" (click)="viewMenu($event)" title="Fold rows away, Lyrics focus, saved views">👁 View</button>
     <button class="sm ghost" (click)="store.addTrack('video')" title="Add a video track">+ Video track</button>
@@ -69,6 +73,10 @@ type Drag =
         <div class="lane" (pointerdown)="rulerDown($event)">
           @for (tk of ticks(); track tk.t) { <span class="tick" [style.left.px]="tk.t*pps()"><b>{{ tk.label }}</b></span> }
           @if (settings.beatShow()) { @for (b of beatsShown(); track $index) { <i class="beat" [style.left.px]="b * pps()"></i> } }
+          @for (m of store.doc().markers ?? []; track m.id) {
+            <i class="mk" [style.left.px]="m.t * pps()" [style.--mc]="m.color" (pointerdown)="markerDown($event, m.id, m.t)" (dblclick)="editMarker(m.id)" (contextmenu)="markerMenu($event, m.id)"
+               [title]="(m.note || 'Marker') + ' · click: go there · drag: move · double-click: note · right-click: more'"><span>{{ m.note }}</span></i>
+          }
         </div>
       </div>
       <div class="tr shorts" [class.fold]="store.isHidden('shorts')">
@@ -155,8 +163,17 @@ type Drag =
                   </svg>
                 }
                 @for (k of c.keys ?? []; track $index) { <i class="kf" [style.left.px]="k.t * pps()" (pointerdown)="keyDown($event, c.start + k.t)" title="Keyframe · click to go there"></i> }
+                @if (isSel('clip', c.id) && c.length * pps() > 24) {
+                  @if (c.fadeIn > 0.01 || c.fadeOut > 0.01) {
+                    <svg class="fades" [attr.width]="c.length * pps()" height="100%" preserveAspectRatio="none" viewBox="0 0 100 100" aria-hidden="true">
+                      <path [attr.d]="fadeShape(c)" />
+                    </svg>
+                  }
+                  <i class="fh in" [style.left.px]="c.fadeIn * pps()" (pointerdown)="fadeDown($event, c.id, 'in', c.fadeIn)" [title]="'Fade in ' + c.fadeIn.toFixed(1) + ' s · drag'"></i>
+                  <i class="fh out" [style.right.px]="c.fadeOut * pps()" (pointerdown)="fadeDown($event, c.id, 'out', c.fadeOut)" [title]="'Fade out ' + c.fadeOut.toFixed(1) + ' s · drag'"></i>
+                }
                 @if (c.transitionIn) { <span class="tin" [style.width.px]="Math.max(10, c.transitionIn.duration*pps())" title="Transition in: {{c.transitionIn.kind}}"></span> }
-                <span class="lbl">@if (c.speed !== 1) { <b class="bdg">{{ c.speed }}×</b> }@if (c.loop) { <b class="bdg">⟳</b> }{{ nameOf(c) }}@if (missing(c)) { <b class="miss"> ⚠ missing</b> }</span>
+                <span class="lbl">@if (c.reverse) { <b class="bdg">◀◀</b> }@if (c.freeze) { <b class="bdg">❚❚</b> }@if (c.curve) { <b class="bdg">∿</b> }@if (c.speed !== 1) { <b class="bdg">{{ c.speed }}×</b> }@if (c.loop) { <b class="bdg">⟳</b> }{{ nameOf(c) }}@if (missing(c)) { <b class="miss"> ⚠ missing</b> }</span>
                 <i class="h l"></i><i class="h r"></i>
               </div>
             }
@@ -208,6 +225,13 @@ type Drag =
     .body{flex:1;overflow:auto;position:relative;min-height:0}
     .inner{position:relative;min-width:100%}
     .tr{display:flex;align-items:stretch;border-bottom:1px solid var(--line);height:54px}
+    .mk{position:absolute;top:0;bottom:0;width:0;border-left:2px solid var(--mc,#ffd54a);z-index:3;cursor:grab}
+    .mk::before{content:"";position:absolute;left:-6px;top:0;width:10px;height:10px;background:var(--mc,#ffd54a);clip-path:polygon(50% 100%,0 0,100% 0)}
+    .mk span{position:absolute;left:5px;top:1px;font-size:10px;white-space:nowrap;color:var(--mc,#ffd54a);pointer-events:none;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+    .mkb{font-size:13px;color:#ffd54a}
+    .fades{position:absolute;left:0;top:0;pointer-events:none}.fades path{fill:rgba(0,0,0,.35)}
+    .fh{position:absolute;top:2px;width:10px;height:10px;margin-left:-5px;border-radius:50%;background:#fff;border:2px solid var(--ac);z-index:4;cursor:ew-resize}
+    .fh.out{margin-left:0;margin-right:-5px}
     .tr.ruler{height:26px;position:sticky;top:0;z-index:7;background:var(--bg2)}
     .tr.shorts{height:26px}.tr.lyr{height:34px}.tr.ttl{height:30px}.tr.fxr{height:30px}
     .tr.lyr.cur .hd{color:var(--ac2)}
@@ -441,6 +465,59 @@ export class Timeline {
   }
 
   /* -------------------------------- seek -------------------------------- */
+  /* -------------------------------- markers and fades -------------------------------- */
+  addMarker() { this.store.addMarker(); this.store.notify('Marker added. Double-click it to write a note.'); }
+  markerDown(e: PointerEvent, id: string, t: number) {
+    e.stopPropagation(); e.preventDefault();
+    if (e.button !== 0) return;
+    this.drag = { kind: 'marker', id, x0: e.clientX, t0: t, moved: false };
+    const up = () => { document.removeEventListener('pointerup', up); const d = this.drag; if (d?.kind === 'marker' && !d.moved) this.engine.seek(t); };
+    document.addEventListener('pointerup', up);
+    this.listen();
+  }
+  async editMarker(id: string) {
+    const m = this.store.doc().markers?.find((x) => x.id === id); if (!m) return;
+    const v = await this.dialogs.prompt('Marker note', 'For you, and the chapter name if you copy YouTube chapters.', m.note, 'Save');
+    if (v !== null) this.store.setMarker(id, { note: v });
+  }
+  markerMenu(e: MouseEvent, id: string) {
+    e.preventDefault(); e.stopPropagation();
+    const cols = [['#ffd54a', 'Yellow'], ['#ff5252', 'Red'], ['#69f0ae', 'Green'], ['#40c4ff', 'Blue'], ['#e040fb', 'Purple']];
+    this.menus.show(e, [
+      { label: 'Write a note…', act: () => this.editMarker(id) },
+      ...cols.map(([c, l]) => ({ label: l, act: () => this.store.setMarker(id, { color: c }) })),
+      { sep: true },
+      { label: 'Delete marker', danger: true, act: () => this.store.removeMarker(id) },
+    ], 'Marker');
+  }
+  markersMenu(e: MouseEvent) {
+    e.preventDefault();
+    const ms = this.store.doc().markers ?? [];
+    const clock = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+    this.menus.show(e, [
+      ...ms.map((m) => ({ label: clock(m.t) + '  ' + (m.note || 'Marker'), act: () => this.engine.seek(m.t) })),
+      ...(ms.length ? [{ sep: true } as const] : []),
+      { label: 'Add marker at the playhead', key: 'marker', act: () => this.addMarker() },
+      { label: 'Copy as YouTube chapters', off: !ms.some((m) => m.note.trim()), act: () => this.copyChapters() },
+      { label: 'Delete all markers', danger: true, off: !ms.length, act: () => this.store.update((d) => { d.markers = []; }) },
+    ], 'Markers');
+  }
+  async copyChapters() {
+    const txt = this.store.chapters();
+    try { await navigator.clipboard.writeText(txt); this.store.notify('Chapters copied. Paste them into the YouTube description.'); }
+    catch { await this.dialogs.prompt('YouTube chapters', 'Copy this into the YouTube description.', txt, 'OK'); }
+  }
+  fadeDown(e: PointerEvent, id: string, side: 'in' | 'out', v0: number) {
+    e.stopPropagation(); e.preventDefault();
+    this.store.beginGesture();
+    this.drag = { kind: 'fade', id, side, x0: e.clientX, v0 };
+    this.listen();
+  }
+  /** dark triangles where the clip fades in and out */
+  fadeShape(c: { length: number; fadeIn: number; fadeOut: number }) {
+    const a = ((c.fadeIn / c.length) * 100).toFixed(2), b = (100 - (c.fadeOut / c.length) * 100).toFixed(2);
+    return `M0,0 L${a},0 L0,100 Z M100,0 L${b},0 L100,100 Z`;
+  }
   rulerDown(e: PointerEvent) {
     e.preventDefault();
     this.drag = { kind: 'ruler' };
@@ -621,6 +698,20 @@ export class Timeline {
     const d = this.drag;
     if (!d) return;
     if (d.kind === 'ruler') { this.engine.seek(this.timeAt(e.clientX)); return; }
+    if (d.kind === 'marker') {
+      if (!d.moved && Math.abs(e.clientX - d.x0) < 3) return;
+      if (!d.moved) this.store.beginGesture();
+      d.moved = true;
+      this.store.setMarker(d.id, { t: Math.max(0, +(d.t0 + (e.clientX - d.x0) / this.pps()).toFixed(2)) });
+      return;
+    }
+    if (d.kind === 'fade') {
+      const c = this.store.clip(d.id); if (!c) return;
+      const dv = ((e.clientX - d.x0) / this.pps()) * (d.side === 'in' ? 1 : -1);
+      const v = Math.max(0, Math.min(c.length / 2, +(d.v0 + dv).toFixed(2)));
+      this.store.setClip(d.id, d.side === 'in' ? { fadeIn: v } : { fadeOut: v }, 'fade' + d.side);
+      return;
+    }
     if (d.kind === 'box') { this.boxMove(e, d); return; }
     if (d.kind === 'row') { if (Math.abs(e.clientY - d.y0) > 4) { d.moved = true; this.rowDrag.set(d.id); this.markRow(this.rowTarget(e, d.id)); } return; }
     if (d.kind === 'range') {
@@ -761,6 +852,7 @@ export class Timeline {
 
   /* --------------------------- right-click menus --------------------------- */
   private menus = inject(Menus);
+  private dialogs = inject(Dialogs);
   private tp = inject(Templates);
   private sep: MenuItem = { sep: true };
   viewMenu(e: MouseEvent) {

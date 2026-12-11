@@ -5,7 +5,8 @@ import { Api, FfStatus, JobView } from './tauri';
 import { Store } from './store';
 import { Clip, Short, uid, lineMotion, lineStyle, ratioOf } from './models';
 import { brandingPng, cardDimPng, cardItems, hasBranding, lyricFrames, lyricPngAt, ensureStyles } from './overlay';
-import { contentEnd, effectiveClips, layerOf, prevOf, transLen } from './timeline-util';
+import { contentEnd, curveSpeeds, effectiveClips, layerOf, prevOf, transLen } from './timeline-util';
+import { backgroundPng } from './background';
 import { leakLayer, shapePath, transDef } from './transitions';
 import { Movable } from './motion';
 import { maskPng } from './cutout';
@@ -23,7 +24,24 @@ export interface ExportSettings {
   outDir: string;
   /** YouTube loudness: -14 LUFS */
   loudness: boolean;
+  /** video bitrate in Mbit/s (0 = the quality setting decides) */
+  bitrate: number;
+  /** the ready-made setting last picked ('' = own choices) */
+  preset: string;
 }
+
+/** ready-made export settings for where the video goes */
+export const EXPORT_PRESETS: { id: string; l: string; d: string; s: Partial<ExportSettings> }[] = [
+  { id: 'yt', l: 'YouTube 1080p', d: 'Wide, 1080p, 30 fps, high quality, YouTube loudness.', s: { shape: 'wide', res: 1080, fps: 30, quality: 'high', bitrate: 0, loudness: true } },
+  { id: 'yt60', l: 'YouTube 1080p 60 fps', d: 'Smoother movement for dance and fast videos.', s: { shape: 'wide', res: 1080, fps: 60, quality: 'high', bitrate: 0, loudness: true } },
+  { id: 'yt4k', l: 'YouTube 4K', d: '2160p. YouTube gives 4K videos better quality even when watched in 1080p. Slow to render.', s: { shape: 'wide', res: 2160, fps: 30, quality: 'standard', bitrate: 0, loudness: true } },
+  { id: 'shorts', l: 'YouTube Shorts', d: 'Tall 9:16, 1080×1920, 30 fps.', s: { shape: 'tall', res: 1080, fps: 30, quality: 'high', bitrate: 0, loudness: true } },
+  { id: 'reels', l: 'Instagram Reels', d: 'Tall 9:16, 1080×1920, 30 fps, about 8 Mbit/s (Instagram re-compresses bigger files).', s: { shape: 'tall', res: 1080, fps: 30, bitrate: 8, loudness: true } },
+  { id: 'igfeed', l: 'Instagram feed 4:5', d: 'Portrait 4:5, 1080×1350.', s: { shape: 'portrait', res: 1080, fps: 30, bitrate: 8, loudness: true } },
+  { id: 'fb', l: 'Facebook square', d: 'Square 1:1, 1080×1080.', s: { shape: 'square', res: 1080, fps: 30, quality: 'high', bitrate: 0, loudness: true } },
+  { id: 'wa', l: 'WhatsApp', d: '720p at 2.5 Mbit/s: small files that send quickly (a 1-minute video is about 20 MB).', s: { shape: 'project', res: 720, fps: 30, bitrate: 2.5, loudness: false } },
+  { id: 'wastatus', l: 'WhatsApp status', d: 'Tall 9:16, 720p, small file.', s: { shape: 'tall', res: 720, fps: 30, bitrate: 2.5, loudness: false } },
+];
 
 const CRF = { fast: 24, standard: 20, high: 16 };
 const safeName = (s: string) => s.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'video';
@@ -34,7 +52,7 @@ export class Exporter {
   readonly jobs = signal<JobView[]>([]);
   readonly ff = signal<FfStatus>({ ok: true, version: '', hw: [] });
   readonly prep = signal('');
-  readonly settings = signal<ExportSettings>({ res: 1080, fps: 30, quality: 'standard', encoder: 'cpu', shape: 'project', outDir: '', loudness: false });
+  readonly settings = signal<ExportSettings>({ res: 1080, fps: 30, quality: 'standard', encoder: 'cpu', shape: 'project', outDir: '', loudness: false, bitrate: 0, preset: '' });
   readonly can4k = computed(() => this.ff().hw.length > 0 || (navigator.hardwareConcurrency || 2) >= 8);
   readonly working = computed(() => this.jobs().some((j) => j.status === 'running' || j.status === 'queued'));
   /** true from the click until the render is finished: export buttons stay off meanwhile */
@@ -95,6 +113,17 @@ export class Exporter {
     this.jobs.set(await Api.queueList());
     await Api.onQueue((j) => this.jobs.set(j));
   }
+  /** the ready-made setting that matches the current choices ('' = own choices) */
+  readonly presetNow = computed(() => {
+    const s = this.settings();
+    return EXPORT_PRESETS.find((p) => Object.entries(p.s).every(([k, v]) => (s as unknown as Record<string, unknown>)[k] === v))?.id ?? '';
+  });
+  usePreset(id: string) {
+    const p = EXPORT_PRESETS.find((x) => x.id === id); if (!p) return;
+    const s = { ...p.s };
+    if (s.res === 2160 && !this.can4k()) { s.res = 1080; this.store.notify('4K needs a faster PC or a GPU encoder here, so 1080p is used.'); }
+    this.set({ ...s, preset: id });
+  }
   set(patch: Partial<ExportSettings>) {
     const s = { ...this.settings(), ...patch };
     this.settings.set(s);
@@ -152,7 +181,9 @@ export class Exporter {
       if (c.start >= o.end || c.start + c.length <= o.start) continue;
       if (m.missing) { missing.push(m.name); continue; }
       const tr = d.tracks.find((t) => t.id === c.track);
-      const rc = this.rclip(c, m.kind, m.path, m.hasAudio, !!tr?.muted, layerOf(d, c.track), m.kind === 'video' ? m.duration : 0);
+      // a video's sound moved to an audio track (Separate sound) goes to FFmpeg as sound only
+      const kind = tr?.kind === 'audio' && m.kind === 'video' ? 'audio' : m.kind;
+      const rc = this.rclip(c, kind, m.path, m.hasAudio, !!tr?.muted, layerOf(d, c.track), m.kind === 'video' ? m.duration : 0);
       // a shape mask goes to FFmpeg as a picture drawn here (same drawing as the player)
       if (c.mask && c.mask.on !== false && m.kind !== 'audio') {
         const cr = c.crop && c.crop.on !== false ? c.crop : { l: 0, t: 0, r: 0, b: 0 };
@@ -229,7 +260,8 @@ export class Exporter {
     const output = await this.freeName(o.base, o.ext ?? 'mp4');
     const req = {
       id, name: o.name, output, width: W, height: H, fps: s.fps, start: o.start, end: o.end,
-      encoder: this.encoderName(), crf: CRF[s.quality], audioBitrateK: 192, still: !!o.still,
+      encoder: this.encoderName(), crf: CRF[s.quality], audioBitrateK: 192, still: !!o.still, bitrateK: Math.round((s.bitrate || 0) * 1000),
+      backgroundPng: d.background?.on ? await Api.writeOverlay(id, 'background', backgroundPng(d.background, W, H)) : '',
       globalFade: o.short ? 0 : d.globalFade, clips: rclips, overlays, visualizer: d.visualizer ?? null,
       fx: await this.fxList(id, W, H, o.start, o.end), loudnorm: this.settings().loudness, beatPeriod: this.store.beatGrid()?.period ?? 0, beatPhase: (this.store.beatGrid()?.phase ?? 0) - o.start,
     };
@@ -295,6 +327,9 @@ export class Exporter {
       speed: kind === 'image' ? 1 : c.speed || 1, zoom: c.zoom || 1, panX: c.panX ?? 0.5, panY: c.panY ?? 0.5, darkness: c.darkness || 0,
       pip: !!c.pip, boxX: c.boxX ?? 0.5, boxY: c.boxY ?? 0.5, boxW: c.boxW ?? 0.4, boxAr: c.pip ? c.boxAr ?? 0 : 0,
       volPts: (c.volPts ?? []).slice().sort((a, b) => a.t - b.t),
+      reverse: !c.loop && !!c.reverse, freeze: !c.loop && kind === 'video' && !!c.freeze,
+      curve: !c.loop && kind === 'video' && !c.freeze && !c.reverse && c.curve && c.curve.length > 1 ? curveSpeeds(c) : [],
+      denoise: c.denoise ?? 0, echo: c.echo && c.echo.mix > 0 ? c.echo : null,
       ...(c.motionOff ? { keys: [], animIn: null, animOut: null, animLoop: null } : { keys: (c.keys ?? []).slice().sort((a, b) => a.t - b.t), animIn: c.animIn ?? null, animOut: c.animOut ?? null, animLoop: c.animLoop ?? null }),
     };
   }

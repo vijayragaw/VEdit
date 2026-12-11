@@ -4,6 +4,7 @@ import { Dialogs } from '../ui/dialog';
 import { BeatGrid, Fx } from './effects';
 import { isSeeThrough } from './pathutil';
 import { keysAt } from './motion';
+import { srcAt } from './timeline-util';
 import { Injectable, computed, signal } from '@angular/core';
 import { Api, SoundInfo } from './tauri';
 import { basename, dirname, join, relative, resolve } from './pathutil';
@@ -699,6 +700,20 @@ export class Store {
       const sp = a.speed || 1;
       if (a.loop) {
         second.lead = (a.lead + cut * sp) % a.region;
+      } else if (a.freeze) {
+        second.inPoint = a.inPoint; // the same still frame
+      } else if (a.reverse) {
+        // backwards: the first part shows the end of the source part, the second part its beginning
+        second.inPoint = a.inPoint; second.region = second.length * sp;
+        a.inPoint = a.inPoint + second.length * sp; a.region = cut * sp;
+      } else if (a.curve && a.curve.length > 1) {
+        const at = srcAt(a, cut, 0, 0).t;
+        second.inPoint = at; second.region = a.region - (at - a.inPoint);
+        a.region = at - a.inPoint;
+        // each part plays at the speed it had at the cut (a curve cannot be split)
+        a.speed = +Math.min(4, Math.max(0.25, a.region / Math.max(0.05, cut))).toFixed(2); a.region = a.speed * cut;
+        second.speed = +Math.min(4, Math.max(0.25, second.region / Math.max(0.05, second.length))).toFixed(2); second.region = second.speed * second.length;
+        a.curve = null; second.curve = null;
       } else {
         second.inPoint = a.inPoint + cut * sp;
         second.region = second.length * sp;
@@ -727,6 +742,62 @@ export class Store {
     return any;
   }
   removeClip(id: string) { this.update((d) => { d.clips = d.clips.filter((c) => c.id !== id); }); this.selection.set(null); }
+
+  /** Holds the frame at the playhead for `secs` seconds: the clip is split there and everything after it on the track moves right. */
+  freezeFrame(id: string, secs = 2): boolean {
+    const t = this.time(), c = this.clip(id), m = c && this.media(c.mediaId);
+    if (!c || !m || m.kind !== 'video' || c.loop) { this.notify('Select a video clip (not repeating) and put the playhead on it.'); return false; }
+    if (t < c.start || t > c.start + c.length) { this.notify('Put the playhead on the clip first.'); return false; }
+    const at = srcAt(c, t - c.start, 0, m.duration).t;
+    const still: Clip = { ...structuredClone(c), id: uid(), start: t, length: secs, inPoint: at, region: secs, speed: 1, freeze: true, reverse: false, curve: null,
+      audioOn: false, transitionIn: null, transitionOut: null, fadeIn: 0, fadeOut: 0, keys: [], animIn: null, animOut: null, volPts: null };
+    this.beginGesture();
+    if (t > c.start + MIN_LEN && t < c.start + c.length - MIN_LEN) this.split(c.id, t);
+    this.update((d) => {
+      for (const x of d.clips) if (x.track === c.track && x.start >= t - 1e-6) x.start = +(x.start + secs).toFixed(3);
+      d.clips.push(still);
+    });
+    this.endGesture();
+    this.selection.set({ type: 'clip', id: still.id });
+    this.notify(`Frame held for ${secs} s. Later clips on this track moved right.`);
+    return true;
+  }
+  /** Moves a video's sound to its own clip on an audio track (to move, cut or clean it on its own). */
+  separateSound(id: string): string | null {
+    const c = this.clip(id), m = c && this.media(c.mediaId);
+    if (!c || !m || m.kind !== 'video' || !m.hasAudio) { this.notify('This clip has no sound to separate.'); return null; }
+    if (this.track(c.track)?.kind === 'audio') return null;
+    const a: Clip = { ...structuredClone(c), id: uid(), audioOn: true, transitionIn: null, transitionOut: null, keys: [], animIn: null, animOut: null, pip: false };
+    this.beginGesture();
+    let tr = this.doc().tracks.filter((x) => x.kind === 'audio').find((x) => !this.doc().clips.some((o) => o.track === x.id && o.start < c.start + c.length && o.start + o.length > c.start));
+    if (!tr) { this.addTrack('audio'); tr = this.doc().tracks.filter((x) => x.kind === 'audio').pop(); }
+    if (!tr) { this.endGesture(); return null; }
+    a.track = tr.id;
+    this.update((d) => { d.clips.push(a); const v = d.clips.find((x) => x.id === id); if (v) v.audioOn = false; });
+    this.endGesture();
+    this.notify('The sound is now its own clip on ' + tr.name + '. The video clip is muted.');
+    return a.id;
+  }
+
+  /* ---- markers with notes */
+  addMarker(t = this.time(), note = '') {
+    const id = uid();
+    this.update((d) => { d.markers = [...(d.markers ?? []), { id, t: +t.toFixed(2), note, color: '#ffd54a' }].sort((a, b) => a.t - b.t); });
+    return id;
+  }
+  setMarker(id: string, p: Partial<{ t: number; note: string; color: string }>) {
+    this.update((d) => { const m = d.markers?.find((x) => x.id === id); if (m) Object.assign(m, p); d.markers?.sort((a, b) => a.t - b.t); }, 'mk' + id);
+  }
+  removeMarker(id: string) { this.update((d) => { d.markers = (d.markers ?? []).filter((x) => x.id !== id); }); }
+  /** markers as YouTube chapters ("0:00 Intro" lines; YouTube wants the first at 0:00) */
+  chapters(): string {
+    const ms = (this.doc().markers ?? []).filter((m) => m.note.trim());
+    if (!ms.length) return '';
+    const clock = (s: number) => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = Math.floor(s % 60); return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0'); };
+    const rows = ms.map((m) => clock(m.t) + ' ' + m.note.trim());
+    if (ms[0].t > 0.5) rows.unshift('0:00 Start');
+    return rows.join('\n');
+  }
   duplicateClip(id: string) {
     const c = this.clip(id);
     if (!c) return;

@@ -272,6 +272,7 @@ export class App implements OnInit {
       case 'ripple': this.store.rippleDelete(); break;
       case 'zoomFit': this.store.tlCmd.set({ k: 'fit', n: Date.now() }); break;
       case 'zoomSel': this.store.tlCmd.set({ k: 'sel', n: Date.now() }); break;
+      case 'marker': this.store.addMarker(); this.store.notify('Marker added. Double-click it on the ruler to write a note.'); break;
       case 'split': if (!this.store.splitAtPlayhead()) this.store.notify('Move the playhead over a clip first.'); break;
       case 'loop': { const c = this.store.selectedClip(); if (c && this.store.media(c.mediaId)?.kind !== 'image') this.store.setLoop(c.id, !c.loop); break; }
       case 'delete': {

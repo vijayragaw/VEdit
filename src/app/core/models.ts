@@ -82,6 +82,16 @@ export interface Clip extends Movable, PicTools {
   boxW: number; // box width, 0.05..1.5 of the frame width
   boxAr?: number; // box shape (width / height); 0 or missing = the picture's own shape
   volPts?: VolPoint[] | null; // volume points inside the clip (timeline seconds from clip start)
+  /** plays backwards (sound too) */
+  reverse?: boolean;
+  /** one still frame (the frame at the in point) for the whole clip, no sound */
+  freeze?: boolean;
+  /** speed curve: [place in the clip 0..1, speed relative to the clip's speed]; the average is kept at 1 */
+  curve?: [number, number][] | null;
+  curveName?: string;
+  /** sound clean-up and space (export; the player plays the plain sound) */
+  denoise?: number; // 0..100
+  echo?: { kind: 'room' | 'hall' | 'echo'; mix: number } | null; // mix 0..100
 }
 export interface VolPoint { t: number; v: number }
 export type Fit = 'cover' | 'contain' | 'blur';
@@ -109,8 +119,12 @@ export interface Lyric {
 export interface LyricTrack extends Movable { id: string; name: string; style: LyricStyle; locked?: boolean }
 
 export type EnterAnim =
-  | 'none' | 'fade' | 'up' | 'down' | 'left' | 'right' | 'zin' | 'zout' | 'blur' | 'bounce' | 'word' | 'wordup' | 'karaoke';
-export type ExitAnim = 'none' | 'fade' | 'up' | 'down' | 'zoom' | 'blur';
+  | 'none' | 'fade' | 'up' | 'down' | 'left' | 'right' | 'zin' | 'zout' | 'blur' | 'bounce' | 'word' | 'wordup' | 'karaoke'
+  | 'pop' | 'drop' | 'spin' | 'flip' | 'stretch' | 'shake' | 'glow' | 'wave' | 'scatter' | 'slam' | 'flicker' | 'wipe' | 'split' | 'elastic';
+export type ExitAnim = 'none' | 'fade' | 'up' | 'down' | 'zoom' | 'blur'
+  | 'pop' | 'drop' | 'spin' | 'scatter' | 'left' | 'right' | 'flicker' | 'wipe' | 'split';
+/** ways in / out that move the text far from its place (export draws them on the whole frame) */
+export const WIDE_ANIMS = new Set<string>(['left', 'right', 'bounce', 'pop', 'drop', 'spin', 'stretch', 'shake', 'wave', 'scatter', 'slam', 'split', 'elastic']);
 export interface LyricStyle {
   font: string;
   subFont: string;
@@ -218,7 +232,22 @@ export interface Project {
   thumbIntro?: { on: boolean; sec: number; clipId: string | null; trackId: string | null } | null;
   /** saved timeline views (which rows are folded) */
   views?: { name: string; hidden: string[] }[];
+  /** markers with notes on the timeline (M) */
+  markers?: Marker[];
+  /** colour, gradient or pattern behind the clips (where no clip covers the frame) */
+  background?: Background | null;
 }
+export interface Marker { id: string; t: number; note: string; color: string }
+export interface Background {
+  on: boolean;
+  kind: 'color' | 'gradient' | 'pattern';
+  color: string;
+  color2: string;
+  angle: number; // gradient direction, degrees
+  pattern: 'dots' | 'stripes' | 'grid' | 'checks' | 'waves' | 'diamonds';
+  scale: number; // pattern size, % (100 = normal)
+}
+export const defaultBackground = (): Background => ({ on: true, kind: 'gradient', color: '#1d1b2e', color2: '#5b2a86', angle: 135, pattern: 'dots', scale: 100 });
 
 export type Aspect = '16:9' | '9:16' | '1:1' | '4:5';
 /** width / height of a project shape */

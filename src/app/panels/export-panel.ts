@@ -1,6 +1,6 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { Store } from '../core/store';
-import { Exporter } from '../core/exporter';
+import { EXPORT_PRESETS, Exporter } from '../core/exporter';
 import { Api, JobView } from '../core/tauri';
 
 @Component({
@@ -14,6 +14,11 @@ import { Api, JobView } from '../core/tauri';
   </div>
 
   <div class="sec">Video</div>
+  <div class="field"><label>Made for</label>
+    <select (change)="ex.usePreset($any($event.target).value)" aria-label="Ready-made settings">
+      <option value="" [selected]="!ex.presetNow()">My own settings</option>
+      @for (p of presets; track p.id) { <option [value]="p.id" [selected]="ex.presetNow() === p.id" [title]="p.d">{{ p.l }}</option> }</select></div>
+  @if (presetDesc(); as pd) { <p class="mute small" style="margin-top:0">{{ pd }}</p> }
   <div class="field"><label>Shape</label>
     <select [value]="s().shape" (change)="ex.set({shape: $any($event.target).value})" aria-label="Shape">
       <option value="project" [selected]="s().shape === 'project'">Same as project ({{ store.doc().aspect }})</option>
@@ -31,6 +36,10 @@ import { Api, JobView } from '../core/tauri';
   <div class="field"><label>Quality</label>
     <select [value]="s().quality" (change)="ex.set({quality: $any($event.target).value})" aria-label="Quality">
       <option value="fast" [selected]="s().quality === 'fast'">Small file</option><option value="standard" [selected]="s().quality === 'standard'">Standard</option><option value="high" [selected]="s().quality === 'high'">High</option></select></div>
+  <div class="field"><label>Bitrate</label>
+    <select [value]="s().bitrate" (change)="ex.set({bitrate: +$any($event.target).value})" aria-label="Bitrate" title="Fixed bitrate makes the file size predictable (size ≈ bitrate × length). Quality keeps the look the same and lets the size vary">
+      <option value="0" [selected]="!s().bitrate">By quality (recommended)</option>
+      @for (b of bitrates; track b) { <option [value]="b" [selected]="s().bitrate === b">{{ b }} Mbit/s · about {{ mbPerMin(b) }} MB a minute</option> }</select></div>
   <div class="field"><label>Encoder</label>
     <select [value]="s().encoder" (change)="ex.set({encoder: $any($event.target).value})" aria-label="Encoder">
       <option value="cpu" [selected]="s().encoder === 'cpu'">CPU (works everywhere)</option>
@@ -84,6 +93,7 @@ import { Api, JobView } from '../core/tauri';
     <div class="row" style="margin-top:6px">
       <button class="pri" [disabled]="busy() || !picked().size" (click)="ex.exportShorts(pickedList())">Export {{ picked().size }} Short(s)</button>
       <button class="sm" (click)="all()">Select all</button>
+      <button class="sm" [disabled]="busy()" (click)="exportAllShorts()" title="Every Short, one after another, each as its own tall video">Export all {{ store.doc().shorts.length }} at once</button>
     </div>
   } @else { <p class="mute small">Add Shorts in the Shorts tab on the left.</p> }
 
@@ -148,6 +158,11 @@ export class ExportPanel {
   logOf = signal('');
   s = computed(() => this.ex.settings());
   busy = computed(() => this.ex.busy());
+  presets = EXPORT_PRESETS;
+  bitrates = [2.5, 4, 6, 8, 12, 16, 25, 40];
+  presetDesc = computed(() => EXPORT_PRESETS.find((p) => p.id === this.ex.presetNow())?.d ?? '');
+  mbPerMin(b: number) { return Math.round(((b + 0.192) * 60) / 8); }
+  exportAllShorts() { this.ex.exportShorts(this.store.doc().shorts.map((x) => x.id)); }
   clock(sec: number) { if (sec < 0) return '…'; const m = Math.floor(sec / 60), x = Math.floor(sec % 60); return m + ':' + String(x).padStart(2, '0'); }
   pickedList = () => this.store.doc().shorts.filter((x) => this.picked().has(x.id)).map((x) => x.id);
   toggle(id: string) { const n = new Set(this.picked()); n.has(id) ? n.delete(id) : n.add(id); this.picked.set(n); }

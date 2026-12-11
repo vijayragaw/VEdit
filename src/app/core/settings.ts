@@ -48,6 +48,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'redo', label: 'Redo', keys: 'Ctrl+Y', group: 'Edit' },
   { id: 'addText', label: 'Add text at playhead', keys: 'T', group: 'Edit' },
   { id: 'key', label: 'Add a keyframe at the playhead (selected picture or text)', keys: 'Shift+K', group: 'Edit' },
+  { id: 'marker', label: 'Add a marker at the playhead', keys: 'M', group: 'Edit' },
   { id: 'jklJ', label: 'J: step back', keys: 'J', group: 'Play' },
   { id: 'jklK', label: 'K: stop', keys: 'K', group: 'Play' },
   { id: 'jklL', label: 'L: play (press again for 2×, 4×)', keys: 'L', group: 'Play' },
